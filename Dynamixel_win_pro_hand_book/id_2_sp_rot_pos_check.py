@@ -69,6 +69,7 @@ try:
     print("---------------------------------")
     print("   Dynamixel READY TO MOVE  ")
     print("---------------------------------")
+    last_log_time = time.monotonic()
 
     while True:
 
@@ -81,7 +82,11 @@ try:
         # curr_des_pos = max(min_1,min(curr_des_pos, max_1)) #数値的に上下限を超えないようにする
         dxl.write_position(2, curr_des_pos)  #Dynamixelに数値を書き込む
         # print(dxl.read_position(1))
-
+      # 0.2秒ごとに現在位置を表示
+      if time.monotonic() - last_log_time >= 0.2:
+          current_pos = int(dxl.read_position(2))
+          print(f"[SP_ROT MONITOR] pos={current_pos}, target={curr_des_pos}, error={abs(curr_des_pos - current_pos)}")
+          last_log_time = time.monotonic()
 
 except KeyboardInterrupt:
   

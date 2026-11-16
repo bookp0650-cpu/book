@@ -13,7 +13,23 @@ from Dynamixel_win_pro_hand_book.spacer_virtual_tcp import (
     calculate_spacer_tip_position_robot,
 )
 
+from storage.storage_logging import (
+    log_storage_space_classification,
+    log_triangular_spacer_geometry,
+    log_triangular_forward_plan,
+    log_storage_spacer_plan,
+    log_storage_capture_candidate,
+    log_two_view_selection,
+    _print_storage_timing_summary,
+)
+
 from storage.motion import (
+    wait_xarm_motion_done,
+    restore_tilted_pre_insert_rpy,
+    reverse_sp_rot_one_second_after_insert,
+    execute_storage_first_insert,
+    execute_storage_final_push_with_z_lowering,
+    reset_then_retract_during_final_push,
     validate_spacer_virtual_tcp_runtime_configuration,
     _require_spacer_virtual_tcp_geometry,
     _read_spacer_virtual_tcp_state,
@@ -44,7 +60,6 @@ from xarm7.control.xarm7 import (
 from storage.motion import (
     reset_spacer_rotation_before_linear_retraction,
     execute_right_tilted_support_plan,
-    open_right_tilted_with_y,
 )
 from storage.planner import (
     finite_float,
@@ -87,6 +102,19 @@ from storage.analysis import (
 )
 
 from storage.config import (
+    STORAGE_SETTLE_AFTER_GRASP_SEC,
+    STORAGE_SETTLE_AFTER_MOVE_SEC,
+    TILTED_MOTION_BOOK_HEIGHT_MM,
+    LEFT_TILTED_Y_TRAVEL_SCALE,
+    RIGHT_TILTED_Y_TRAVEL_SCALE,
+    SP_ROT_ASIN_DISPLACEMENT_MM,
+    SP_ROT_TILT_REDUCTION_FACTOR,
+    TILTED_PRE_INSERT_ROLL_FACTOR,
+    RIGHT_TILTED_SIMULTANEOUS_VELOCITY_MM_S,
+    RIGHT_TILTED_SIMULTANEOUS_ACCELERATION_MM_S2,
+    SP_LIN_TASK_COMPLETION_TIMEOUT_SEC,
+    SP_LIN_TASK_POLL_INTERVAL_SEC,
+    TILTED_REACH_RPY_TOLERANCE_DEG,
     # 書籍・スペーサ基本設定
     TEST_BOOK_WIDTH_MM,
     STORAGE_CLEARANCE_MM,
@@ -114,6 +142,7 @@ from storage.config import (
     STORAGE_CAPTURE_ROOT,
     AUTO_RUN,
     STORAGE_TARGET_3D_MODE,
+    storage_geometry_run_kwargs,
     SECOND_CAPTURE_DY_MM,
     CAPTURE_SHIFT_VELOCITY_MM_S,
     CAPTURE_SHIFT_ACCELERATION_MM_S2,
@@ -185,323 +214,6 @@ class FrozenTcpArm:
     def __getattr__(self, name: str) -> Any:
         return getattr(self._arm, name)
 
-
-def log_storage_space_classification(
-    decision: StorageSpaceClassification,
-    capture_label: str,
-) -> None:
-    def fmt(value: float | None) -> str:
-        return "n/a" if value is None else f"{value:.2f}"
-
-    print("\n[STORAGE SPACE CLASSIFICATION]")
-    print(f"capture = {capture_label}")
-    print(f"selected space ID = {decision.selected_space_id}")
-    print(
-        "left boundary angle from vertical = "
-        f"{fmt(decision.left_boundary_tilt_deg)} deg"
-    )
-    print(
-        "right boundary angle from vertical = "
-        f"{fmt(decision.right_boundary_tilt_deg)} deg"
-    )
-    print(
-        "tilt difference = "
-        f"{fmt(decision.tilt_difference_deg)} deg"
-    )
-    print(
-        "vertical tolerance = "
-        f"{VERTICAL_ANGLE_TOLERANCE_DEG:.2f} deg"
-    )
-    print(
-        "difference threshold = "
-        f"{decision.difference_threshold_deg:.2f} deg"
-    )
-    print(f"classification = {decision.classification}")
-    print(f"classification source = {decision.classification_source}")
-    print(f"tilted side = {decision.tilted_side}")
-    print(
-        "image guide angle = "
-        f"{fmt(decision.image_guide_angle_deg)} deg"
-    )
-    print(
-        "xArm roll command = "
-        f"{np.degrees(decision.xarm_d_roll_rad):.2f} deg "
-        "(guide angle is NOT applied; keep upright)"
-    )
-    print(
-        "spacer command angle = "
-        f"{fmt(decision.spacer_command_angle_deg)} deg"
-    )
-    print(
-        "book-bottom-side opening width = "
-        f"{fmt(decision.book_bottom_side_width_px)} px"
-    )
-    print(f"reasons = {list(decision.reasons)}")
-    for reason in decision.reasons:
-        if reason.startswith("guide_side_mismatch"):
-            print(f"guide-side diagnostic mismatch = {reason}")
-
-    if decision.classification_source == "ambiguous_physical_bottleneck_fallback":
-        print("\n[STORAGE AMBIGUOUS FALLBACK]")
-        print(
-            "left tilt = "
-            f"{fmt(decision.left_boundary_tilt_deg)} deg"
-        )
-        print(
-            "right tilt = "
-            f"{fmt(decision.right_boundary_tilt_deg)} deg"
-        )
-        print(
-            "difference = "
-            f"{fmt(decision.tilt_difference_deg)} deg"
-        )
-        print(
-            "physical bottleneck = "
-            f"{fmt(decision.ambiguous_bottleneck_opening_mm)} mm"
-        )
-        print(f"held book width = {TEST_BOOK_WIDTH_MM:.2f} mm")
-        print("clearance used for fallback = False")
-        print("direct insert condition = bottleneck > held book width")
-        print(f"fallback result = {decision.classification}")
-        if decision.classification == "direct_insert":
-            print("target side = real-world right")
-            print("spacer required = False")
-        elif decision.classification.startswith("triangular_"):
-            print(
-                "selected by larger boundary tilt = "
-                f"{decision.fallback_selected_by_larger_boundary}"
-            )
-
-
-def log_triangular_spacer_geometry(
-    geometry: TriangularSpacerGeometry,
-    *,
-    selected_space_width_info: dict[str, Any] | None = None,
-) -> None:
-    def fmt(value: float | None) -> str:
-        return "n/a" if value is None else f"{value:.2f}"
-
-    print("\n[STORAGE TRIANGULAR SPACER GEOMETRY]")
-    print(f"classification = {geometry.classification}")
-    print(f"real-world tilted side = {geometry.real_world_tilted_side}")
-    print(f"book width = {geometry.book_width_mm:.2f} mm")
-    print(f"storage clearance = {geometry.clearance_mm:.2f} mm")
-    print(
-        "base required opening = "
-        f"{geometry.base_required_opening_mm:.2f} mm"
-    )
-    print(
-        "triangular extra opening calibration = "
-        f"{geometry.triangular_extra_opening_mm:.2f} mm"
-    )
-    print(
-        "calibrated required opening = "
-        f"{geometry.calibrated_required_opening_mm:.2f} mm"
-    )
-    print(f"book height = {geometry.book_height_mm:.2f} mm")
-    print(
-        "spacer contact height = "
-        f"{geometry.spacer_contact_height_mm:.2f} mm"
-    )
-    print(
-        "boundary tilt from vertical = "
-        f"{geometry.boundary_tilt_deg:.2f} deg"
-    )
-    print(
-        "spacer axis offset from held-book right edge = "
-        f"{geometry.spacer_axis_right_of_held_book_right_edge_mm:.2f} mm"
-    )
-    print(
-        "geometry offset angle = "
-        f"{geometry.geometry_offset_angle_deg:.2f} deg"
-    )
-    print(f"contact angle = {geometry.contact_angle_deg:.2f} deg")
-    displacement_label = (
-        "selected-space max physical width used for angle"
-        if geometry.classification == "triangular_left_tilted"
-        else "selected-space max physical width used for angle"
-    )
-    print(f"{displacement_label} = {geometry.push_displacement_mm:.2f} mm")
-    print(
-        "spacer effective length = "
-        f"{geometry.spacer_effective_length_mm:.2f} mm"
-    )
-    print(
-        "maximum remaining horizontal capacity = "
-        f"{geometry.maximum_remaining_horizontal_capacity_mm:.2f} mm"
-    )
-    print(f"asin argument = {geometry.asin_argument:.6f}")
-    print(
-        "command angle magnitude = "
-        f"{fmt(geometry.command_angle_magnitude_deg)} deg"
-    )
-    signed = geometry.signed_command_angle_deg
-    signed_text = "n/a" if signed is None else f"{signed:+.2f}"
-    print(f"signed spacer command = {signed_text} deg")
-    print(
-        "xArm lateral correction enabled = "
-        f"{ENABLE_XARM_LATERAL_CORRECTION}"
-    )
-    print(f"feasible = {geometry.feasible}")
-    print(f"reason = {geometry.reason}")
-    if geometry.classification == "triangular_left_tilted":
-        plan = geometry.right_tilted_support_plan
-        if plan is None:
-            raise RuntimeError("RIGHT tilted support plan is missing")
-        print("\n[RIGHT-TILTED CONTROL PLAN]")
-        print("classification = triangular_left_tilted")
-        print("real-world tilted side = RIGHT")
-        print(f"alpha from image-left boundary = {plan.boundary_tilt_deg:.2f} deg")
-        print(f"contact height h = {plan.contact_height_mm:.2f} mm")
-        print(
-            "arm total RIGHT movement = 210*sin(abs(alpha)) = "
-            f"{plan.arm_right_total_mm:.2f} mm"
-        )
-        print("arm direction = real-world RIGHT / robot -Y")
-        print(f"G_max = {plan.max_space_width_mm:.2f} mm")
-        print(f"spacer effective length = {plan.spacer_effective_length_mm:.2f} mm")
-        print("SP_ROT angle method = fixed +90 deg")
-        print(f"SP_ROT angle = {plan.spacer_angle_deg:+.2f} deg")
-        print("SP_ROT direction = same as LEFT tilted / positive")
-        print(f"high reach offset = +{plan.high_reach_offset_mm:.2f} mm")
-        print("book width used for angle = False")
-        print("clearance used for angle = False")
-        print("boundary tilt used for SP_ROT angle = True")
-    elif geometry.classification == "triangular_right_tilted":
-        if selected_space_width_info is None:
-            raise RuntimeError(
-                "selected-space physical row widths are required for "
-                f"{geometry.classification} logging"
-            )
-        print("\n[STORAGE SPACER GMAX ANGLE]")
-        print(f"classification = {geometry.classification}")
-        print(
-            "real-world tilted side = "
-            f"{geometry.real_world_tilted_side}"
-        )
-        print(
-            "selected-space valid row count = "
-            f"{selected_space_width_info['valid_row_count']}"
-        )
-        print(
-            "selected-space min width = "
-            f"{selected_space_width_info['row_width_min_mm']:.2f} mm"
-        )
-        print(
-            "selected-space median width = "
-            f"{selected_space_width_info['row_width_median_mm']:.2f} mm"
-        )
-        print(
-            "G_max = "
-            f"{selected_space_width_info['row_width_max_mm']:.2f} mm"
-        )
-        print(
-            "spacer effective length = "
-            f"{geometry.spacer_effective_length_mm:.2f} mm"
-        )
-        print("angle method = fixed +90 deg (G_max is diagnostic)")
-        print("angle model = fixed +90 deg; G_max remains diagnostic")
-        print(f"raw ratio = G_max / L = {geometry.asin_argument:.6f}")
-        print(
-            "90-degree saturation = "
-            f"{geometry.push_displacement_mm >= geometry.spacer_effective_length_mm}"
-        )
-        print(
-            "angle magnitude = "
-            f"{fmt(geometry.command_angle_magnitude_deg)} deg"
-        )
-        signed = geometry.signed_command_angle_deg
-        signed_text = "n/a" if signed is None else f"{signed:+.2f}"
-        rotation_sign = (
-            "negative" if signed is not None and signed < 0.0 else "positive"
-        )
-        print(f"rotation sign = {rotation_sign}")
-        print(f"command angle = {signed_text} deg")
-        print(f"boundary tilt = {geometry.boundary_tilt_deg:.2f} deg")
-        print("boundary tilt used for final angle = False")
-        print("book width used for final angle = False")
-        print("clearance used for final angle = False")
-        print("extra opening used for final angle = False")
-
-
-def log_triangular_forward_plan(plan: TriangularForwardPlan) -> None:
-    print("\n[STORAGE PRE-ROTATION FORWARD]")
-    print(
-        "pre-rotation forward = "
-        f"{plan.pre_rotation_forward_mm:.2f} mm"
-    )
-    print(
-        "original total forward = "
-        f"{plan.original_total_forward_mm:.2f} mm"
-    )
-    print(
-        "remaining forward after spacer rotation = "
-        f"{plan.remaining_forward_mm:.2f} mm"
-    )
-    print("robot direction = base +X")
-
-
-def log_storage_spacer_plan(
-    plan: StorageSpacerPlan,
-    *,
-    rectangular_bottleneck_info: dict[str, Any] | None = None,
-    selected_space_width_info: dict[str, Any] | None = None,
-    diagnostic_current_opening_mm: float | None = None,
-) -> None:
-    def fmt(value: float | None) -> str:
-        return "n/a" if value is None else f"{value:.2f}"
-
-    print("\n[STORAGE SPACER PLAN]")
-    print(f"test book width = {plan.book_width_mm:.2f} mm")
-    print(f"clearance = {plan.clearance_mm:.2f} mm")
-    print(f"required opening = {plan.required_opening_mm:.2f} mm")
-    print(f"classification = {plan.classification}")
-    print(f"bottleneck percentile = {fmt(plan.bottleneck_percentile)}")
-    print(f"valid row count = {plan.valid_row_count}")
-    print(f"bottleneck opening = {fmt(plan.bottleneck_opening_mm)} mm")
-    if rectangular_bottleneck_info is not None:
-        print(
-            "row width stats [mm] = "
-            f"min={rectangular_bottleneck_info['row_width_min_mm']:.2f}, "
-            f"median={rectangular_bottleneck_info['row_width_median_mm']:.2f}, "
-            f"max={rectangular_bottleneck_info['row_width_max_mm']:.2f}"
-        )
-    if plan.triangular_geometry is None:
-        print(
-            "required additional opening = "
-            f"{fmt(plan.required_additional_opening_mm)} mm"
-        )
-    else:
-        print(
-            "selected-space max physical width used for angle = "
-            f"{fmt(plan.required_additional_opening_mm)} mm"
-        )
-    print(f"spacer effective length = {SPACER_EFFECTIVE_LENGTH_MM:.2f} mm")
-    print(f"angle magnitude = {fmt(plan.spacer_angle_magnitude_deg)} deg")
-    print(f"signed spacer command = {fmt(plan.spacer_command_angle_deg)} deg")
-    print(f"spacer required = {plan.spacer_required}")
-    print(
-        "diagnostic current opening at 100 mm = "
-        f"{fmt(diagnostic_current_opening_mm)} mm"
-    )
-    print(
-        "current opening used for angle calculation = "
-        f"{plan.current_opening_used_for_angle_calculation}"
-    )
-    print(
-        "xArm lateral correction enabled = "
-        f"{ENABLE_XARM_LATERAL_CORRECTION}"
-    )
-    print(f"feasible = {plan.feasible}")
-    print(f"decision = {plan.decision}")
-    print(f"reason = {plan.reason}")
-    if plan.triangular_geometry is not None:
-        log_triangular_spacer_geometry(
-            plan.triangular_geometry,
-            selected_space_width_info=selected_space_width_info,
-        )
-
-
 def _is_no_space_error(exc: RuntimeError) -> bool:
     return "収納スペース候補が見つかりませんでした" in str(exc)
 
@@ -509,18 +221,11 @@ def _is_no_space_error(exc: RuntimeError) -> bool:
 def _is_retryable_storage_recognition_error(exc: RuntimeError) -> bool:
     """Keep only known image/geometry failures nonfatal between two views."""
     message = str(exc)
-    return _is_no_space_error(exc) or "geometry calculation failed" in message
-
-
-def _storage_recognition_error_type(message: str | None) -> str:
-    if message is None:
-        return "none"
-    if "geometry calculation failed" in message:
-        return "geometry"
-    if "収納スペース候補が見つかりませんでした" in message:
-        return "no_space"
-    return "recognition"
-
+    return (
+        _is_no_space_error(exc)
+        or "geometry calculation failed" in message
+        or "held-book detection undetermined" in message
+    )
 
 def _latest_capture_shot_dir(capture_root: Path) -> str | None:
     """Recover the per-shot directory even when recognition raises later."""
@@ -530,182 +235,6 @@ def _latest_capture_shot_dir(capture_root: Path) -> str | None:
     if not shot_dirs:
         return None
     return str(max(shot_dirs, key=lambda path: path.name))
-
-
-def log_storage_capture_candidate(
-    candidate: StorageCaptureCandidate,
-    *,
-    continue_to_second_capture: bool = False,
-) -> None:
-    def fmt(value: float | None) -> str:
-        return "n/a" if value is None else f"{value:.2f}"
-
-    print("\n[STORAGE TWO-VIEW CANDIDATE]")
-    print(f"capture = {candidate.label}")
-    print(f"shot_dir = {candidate.shot_dir or 'n/a'}")
-    print(f"recognition success = {candidate.recognition_success}")
-    print(
-        "classification = "
-        f"{candidate.decision.classification if candidate.decision else 'n/a'}"
-    )
-    print(f"supported = {candidate.supported}")
-    print(f"plan feasible = {candidate.plan_feasible}")
-    print(
-        "physical bottleneck = "
-        f"{fmt(candidate.physical_bottleneck_mm)} mm"
-    )
-    print(
-        "selected-space height = "
-        f"{candidate.selected_space_height_px} px"
-    )
-    print(
-        "valid physical rows = "
-        f"{candidate.valid_physical_row_count}"
-    )
-    if candidate.physical_vertical_width_check is not None:
-        width_check = candidate.physical_vertical_width_check
-        print("\n[STORAGE SPACE WIDTH CHECK]")
-        print(
-            "physical top width = "
-            f"{float(width_check['physical_top_width_mm']):.2f} mm"
-        )
-        print(
-            "physical bottom width = "
-            f"{float(width_check['physical_bottom_width_mm']):.2f} mm"
-        )
-        print(
-            "minimum width = "
-            f"{float(width_check['minimum_space_width_mm']):.2f} mm"
-        )
-        print(
-            "held book width = "
-            f"{float(width_check['held_book_width_mm']):.2f} mm"
-        )
-        print(f"bottom narrowing = {width_check['bottom_narrowing']}")
-        print(
-            "reject = "
-            f"{width_check['bottom_narrowing_width_reject']}"
-        )
-    if candidate.recognition_error is not None:
-        print(
-            "error type = "
-            f"{_storage_recognition_error_type(candidate.recognition_error)}"
-        )
-        print(f"error = {candidate.recognition_error}")
-    elif candidate.planning_error is not None:
-        print("error type = classification/planning")
-        print(f"error = {candidate.planning_error}")
-    elif not candidate.usable:
-        print(f"error = {candidate.failure_reason}")
-    print(f"candidate usable = {candidate.usable}")
-    if continue_to_second_capture:
-        print("continue to 2nd capture = True")
-
-
-def log_two_view_selection(
-    candidates: list[StorageCaptureCandidate],
-    selected: StorageCaptureCandidate,
-    reason: str,
-) -> None:
-    ordered = sorted(candidates, key=lambda candidate: candidate.capture_index)
-    print("\n[STORAGE TWO-VIEW SELECTION]")
-    print(f"selected capture = {selected.label}")
-    print(f"reason = {reason}")
-    for candidate in ordered:
-        bottleneck = candidate.physical_bottleneck_mm
-        bottleneck_text = "n/a" if bottleneck is None else f"{bottleneck:.2f}"
-        print(
-            f"{candidate.label} bottleneck = {bottleneck_text} mm, "
-            f"space height = {candidate.selected_space_height_px} px, "
-            f"valid physical rows = {candidate.valid_physical_row_count}, "
-            f"usable = {candidate.usable}"
-        )
-
-
-def _format_timing_seconds(value: Any, unavailable: str = "n/a") -> str:
-    return unavailable if value is None else f"{float(value):.3f} s"
-
-
-def _print_storage_timing_summary(
-    camera_session: Any,
-    view_timings: dict[int, dict[str, float]],
-    storage_recognition_total_s: float,
-) -> None:
-    executed_timings = [
-        view_timings[index]
-        for index in sorted(view_timings)
-        if "recognition_compute_time_s" in view_timings[index]
-    ]
-    recognition_compute_times = [
-        timing["recognition_compute_time_s"] for timing in executed_timings
-    ]
-    camera_inclusive_times = [
-        timing["camera_inclusive_view_time_s"] for timing in executed_timings
-    ]
-    print("\n" + "=" * 60)
-    print("[TIMING SUMMARY]\n")
-    print("RealSense session")
-    print(
-        "  Pipeline start              : "
-        f"{_format_timing_seconds(camera_session.pipeline_start_time_s)}"
-    )
-    print(
-        "  Initial warm-up             : "
-        f"{_format_timing_seconds(camera_session.initial_warmup_time_s)}"
-    )
-    print(
-        "  Pipeline stop               : "
-        f"{_format_timing_seconds(camera_session.pipeline_stop_time_s)}"
-    )
-    print(
-        "  Lifecycle counts            : "
-        f"start={camera_session.start_count}, "
-        "warm-up="
-        f"{1 if camera_session.initial_warmup_time_s is not None else 0}, "
-        f"stop={camera_session.stop_count}"
-    )
-
-    for view_number in range(1, 4):
-        print(f"\nVIEW {view_number}")
-        timing = view_timings.get(view_number)
-        if timing is None or "recognition_compute_time_s" not in timing:
-            print("  not executed")
-            continue
-        print(
-            "  Capture                     : "
-            f"{_format_timing_seconds(timing.get('capture_time_s'))}"
-        )
-        print(
-            "  Recognition compute         : "
-            f"{_format_timing_seconds(timing.get('recognition_compute_time_s'))}"
-        )
-        print(
-            "  Camera-inclusive total      : "
-            f"{_format_timing_seconds(timing.get('camera_inclusive_view_time_s'))}"
-        )
-
-    recognition_count = len(recognition_compute_times)
-    print("\nSUMMARY")
-    print(f"  Recognition count           : {recognition_count}")
-    print(
-        "  Average recognition compute : "
-        f"{_format_timing_seconds(sum(recognition_compute_times) / recognition_count)}"
-    )
-    print(
-        "  Average camera-inclusive    : "
-        f"{_format_timing_seconds(sum(camera_inclusive_times) / recognition_count)}"
-    )
-    print(
-        "  Total recognition compute   : "
-        f"{_format_timing_seconds(sum(recognition_compute_times))}"
-    )
-    print(
-        "  Storage recognition total  : "
-        f"{_format_timing_seconds(storage_recognition_total_s)}"
-    )
-    print("  (RealSense session start through session stop)")
-    print("=" * 60)
-
 
 class Tee:
     """ターミナルへの表示とファイル保存を同時に行う。"""
@@ -726,6 +255,171 @@ class Tee:
     def isatty(self):
         return self.terminal.isatty()
 
+def open_tilted_spacer_y_roll_parallel(
+    *,
+    hand_worker: Any,
+    xarm7: Any,
+    classification: str,
+    spacer_command_angle_deg: float,
+    tilted_pre_insert_y_mm: float,
+    image_guide_angle_deg: float,
+    pre_insert_original_pose: np.ndarray,
+    motion_records: list[dict[str, Any]],
+    motion_log_path: Path,
+) -> float:
+    """Perform SP_ROT and ONE xArm Y/Roll(/Yaw) MoveL concurrently.
+
+    The xArm has only one active motion command. This helper joins the
+    Dynamixel rotation thread and verifies xArm target before insertion.
+    Right-book tilt keeps the existing +Yaw pre-insert maneuver; its Yaw is
+    restored separately before insertion. Left-book tilt restores Yaw here.
+
+    Returns the |alpha| * TILTED_PRE_INSERT_ROLL_FACTOR angle in degrees.
+    """
+    if classification not in {"triangular_left_tilted", "triangular_right_tilted"}:
+        raise RuntimeError(f"unsupported tilted classification: {classification}")
+    if ENABLE_SPACER_VIRTUAL_TCP:
+        raise RuntimeError(
+            "Parallel SP_ROT/Y/Roll is not validated with spacer virtual TCP enabled"
+        )
+    angle = float(spacer_command_angle_deg)
+    dy = float(tilted_pre_insert_y_mm)
+    guide_angle = float(image_guide_angle_deg)
+    original = np.asarray(pre_insert_original_pose, dtype=float).reshape(6)
+    if not all(np.isfinite(v) for v in (angle, dy, guide_angle)):
+        raise RuntimeError("nonfinite parallel SP_ROT/Y/Roll command")
+    if angle < 0.0 or (classification == "triangular_left_tilted" and angle == 0.0):
+        raise RuntimeError(f"invalid SP_ROT opening command: {angle}")
+
+    # Physical RIGHT book tilt: no Roll compensation. LEFT book remains -|alpha|/2.
+    roll_offset_deg = (
+        0.0 if classification == "triangular_left_tilted"
+        else abs(90.0 - guide_angle) * TILTED_PRE_INSERT_ROLL_FACTOR
+    )
+    start_pose = np.asarray(
+        xarm7.get_tcp_pose(is_radian=True), dtype=float,
+    ).reshape(6)
+    target_pose = start_pose.copy()
+    target_pose[1] += dy
+
+    # 実世界RIGHT傾斜：リーチング時のRollをそのまま維持する。
+    if classification == "triangular_left_tilted":
+        target_pose[3] = float(start_pose[3])
+    elif classification == "triangular_right_tilted":
+        # 実世界LEFT傾斜：これまでどおり基準Roll - |alpha|/2。
+        target_pose[3] = float(original[3]) - np.deg2rad(roll_offset_deg)
+
+    target_pose[4] = float(start_pose[4])  # Pitchは変更しない
+
+    if classification == "triangular_left_tilted":
+        # Real-world right book tilt: preserve original +Yaw maneuver.
+        yaw_change_deg = -float(STORAGE_PRE_INSERT_YAW_DEG)
+        if yaw_change_deg <= 0.0:
+            raise RuntimeError(f"invalid RIGHT +Yaw command: {yaw_change_deg}")
+        if dy >= 0.0:
+            raise RuntimeError(f"RIGHT tilted Y must be negative: {dy}")
+        target_pose[5] += np.deg2rad(yaw_change_deg)
+        velocity = float(RIGHT_TILTED_SIMULTANEOUS_VELOCITY_MM_S)
+        acceleration = float(RIGHT_TILTED_SIMULTANEOUS_ACCELERATION_MM_S2)
+        xyz_tolerance_mm = 3.0
+    else:
+        # Real-world left book tilt: original Yaw is recovered concurrently.
+        target_pose[5] = float(original[5])
+        velocity = float(TILTED_SPACER_INSERT_VELOCITY_MM_S)
+        acceleration = float(TILTED_SPACER_INSERT_ACCELERATION_MM_S2)
+        xyz_tolerance_mm = float(STORAGE_INSERT_XYZ_TOLERANCE_MM)
+
+    print("\n[PARALLEL SP_ROT + xArm Y/ROLL/YAW]")
+    print(f"classification={classification}; SP_ROT={angle:+.2f}deg")
+    print(f"xArm dY={dy:+.2f}mm; Roll offset from base={-roll_offset_deg:+.2f}deg")
+    print(f"xArm target pose={target_pose.tolist()}")
+    motion_records.append({
+        "type": "motion_command",
+        "label": "PARALLEL SP_ROT + xArm Y/ROLL/YAW",
+        "start_tcp_pose_mm_rad": start_pose.tolist(),
+        "target_tcp_pose_mm_rad": target_pose.tolist(),
+        "sp_rot_command_deg": angle,
+        "velocity_mm_s": velocity,
+        "acceleration_mm_s2": acceleration,
+    })
+    _save_storage_0911_motion_log(motion_log_path, motion_records)
+
+    # The old left-book sequence waited before starting SP_ROT.
+    # Preserve that configured wait, but apply it before BOTH concurrent moves.
+    if classification == "triangular_right_tilted":
+        time.sleep(SPACER_ROTATION_START_DELAY_SEC)
+
+    rotation_errors: list[Exception] = []
+
+    def rotate() -> None:
+        try:
+            hand_worker.rotate_spacer(angle)
+        except Exception as exc:
+            rotation_errors.append(exc)
+
+    rotation_thread = threading.Thread(
+        target=rotate, name="parallel_sp_rot_open", daemon=False,
+    )
+    rotation_thread.start()
+    arm_error: BaseException | None = None
+    ret: Any = None
+    try:
+        # Single Cartesian command for Y + Roll (+ Yaw): no xArm command race.
+        ret = xarm7._moveL(target_pose.tolist(), velocity, acceleration, False)
+    except BaseException as exc:
+        arm_error = exc
+    finally:
+        rotation_thread.join()
+    if rotation_errors or arm_error is not None or ret != 0:
+        raise RuntimeError(
+            "Parallel SP_ROT/Y/Roll failed; insertion blocked: "
+            f"SP_ROT_errors={rotation_errors!r}, xArm_error={arm_error!r}, "
+            f"xArm_return={ret!r}"
+        )
+
+    wait_xarm_motion_done(xarm7)
+    assert_xarm_normal(xarm7)
+    actual = np.asarray(xarm7.get_tcp_pose(is_radian=True), dtype=float).reshape(6)
+    xyz_error = actual[:3] - target_pose[:3]
+    rpy_error_deg = np.rad2deg(np.arctan2(
+        np.sin(actual[3:6] - target_pose[3:6]),
+        np.cos(actual[3:6] - target_pose[3:6]),
+    ))
+    print(f"[PARALLEL OPEN DONE] XYZ error [mm]={xyz_error.tolist()}")
+    print(f"[PARALLEL OPEN DONE] RPY error [deg]={rpy_error_deg.tolist()}")
+    if (np.any(np.abs(xyz_error) > xyz_tolerance_mm)
+            or np.any(np.abs(rpy_error_deg) > STORAGE_INSERT_YAW_TOLERANCE_DEG)):
+        raise RuntimeError("Parallel SP_ROT/Y/Roll xArm target not reached; insertion blocked")
+    print("[PARALLEL OPEN DONE] SP_ROT and xArm Y/Roll complete")
+    return float(roll_offset_deg)
+
+
+def run_one_view_without_held_book_recognition(
+    *,
+    rgb_path: str | Path,
+    depth_path: str | Path,
+    camera_params_path: str | Path,
+    output_dir: str | Path,
+) -> tuple[float, np.ndarray, dict[str, Any]]:
+    """Run one normal SAM3 Without recognition from saved RGB-D only.
+
+    This deliberately excludes grasping, multi-view capture/selection, camera,
+    ROS, and robot motion so the same path can be used by the thesis 100-scene
+    recognition evaluation without changing the existing storage cycle.
+    """
+    from detection.pro_handbook.sam_py_demo.Storage_SAM3 import (
+        run_saved_rgbd_without_held_book,
+    )
+
+    return run_saved_rgbd_without_held_book(
+        rgb_path,
+        depth_path,
+        camera_params_path,
+        shot_dir=output_dir,
+        recognition_profile="E_noD",
+    )
+
+
 def run_one_storage_cycle(
     *,
     hand_worker: Any,
@@ -742,7 +436,6 @@ def run_one_storage_cycle(
     """
     from Dynamixel_win_pro_hand_book.HandBook_Storage import (
         RIGHT_TILTED_SP_LIN_REDUCTION_STEPS,
-        SP_LIN_FRONT,
         SP_LIN_RIGHT_TILTED_FRONT,
     )
     from detection.pro_handbook.sam_py_demo.Storage_SAM3 import (
@@ -865,34 +558,6 @@ def run_one_storage_cycle(
                     f"ret={second_capture_move_ret}"
                 )
 
-        def wait_xarm_motion_done(timeout: float = XARM_MOTION_DONE_TIMEOUT_SEC) -> None:
-            start_time = time.monotonic()
-            moving_detected = False
-            while True:
-                result = xarm7.arm.get_is_moving()
-                if isinstance(result, bool):
-                    moving = result
-                elif isinstance(result, (tuple, list)) and len(result) >= 2:
-                    if int(result[0]) != 0:
-                        raise RuntimeError(f"get_is_moving failed: {result}")
-                    moving = bool(result[1])
-                else:
-                    raise RuntimeError(
-                        f"unexpected get_is_moving result: {result}"
-                    )
-                if moving:
-                    moving_detected = True
-                if moving_detected and not moving:
-                    return
-                elapsed = time.monotonic() - start_time
-                if elapsed >= XARM_MOTION_IDLE_CONFIRM_SEC and not moving_detected and not moving:
-                    return
-                if elapsed >= timeout:
-                    raise RuntimeError(
-                        f"xArm motion timeout: {elapsed:.1f} sec"
-                    )
-                time.sleep(XARM_MOTION_POLL_INTERVAL_SEC)
-
         first_capture_root = capture_cycle_root / "1st"
         second_capture_root = capture_cycle_root / "2nd"
         third_capture_root = capture_cycle_root / "3rd"
@@ -904,12 +569,14 @@ def run_one_storage_cycle(
         first_recognition_error: str | None = None
         view_timings[1] = {}
         print("\n========== STORAGE 1st CAPTURE ==========")
+        time.sleep(STORAGE_SETTLE_AFTER_GRASP_SEC)  # 把持後の振動が収まるまで待機
         try:
             first_result = run_capture_and_pca_depth_space(
+                recognition_profile="E_noD",
                 out_dir=first_capture_root,
                 after_capture_callback=move_to_second_capture,
                 show_debug_images=not AUTO_RUN,
-                target_3d_mode=STORAGE_TARGET_3D_MODE,
+                **storage_geometry_run_kwargs(),
                 camera_session=camera_session,
                 end_to_end_timing_sink=view_timings[1],
             )
@@ -935,7 +602,7 @@ def run_one_storage_cycle(
             first_shot_dir = _latest_capture_shot_dir(first_capture_root)
         print(f"[STORAGE] 1st shot_dir = {first_shot_dir or 'n/a'}")
 
-        wait_xarm_motion_done()
+        wait_xarm_motion_done(xarm7)
         second_capture_state = xarm7.get_state()
         second_capture_error = int(xarm7.arm.error_code)
         second_capture_warn = int(xarm7.arm.warn_code)
@@ -957,12 +624,14 @@ def run_one_storage_cycle(
         second_recognition_error: str | None = None
         view_timings[2] = {}
         print("\n========== STORAGE 2nd CAPTURE ==========")
+        time.sleep(STORAGE_SETTLE_AFTER_MOVE_SEC)  # xArm移動後の振動が収まるまで待機
         try:
             second_result = run_capture_and_pca_depth_space(
+                recognition_profile="E_noD",
                 out_dir=second_capture_root,
                 after_capture_callback=None,
                 show_debug_images=not AUTO_RUN,
-                target_3d_mode=STORAGE_TARGET_3D_MODE,
+                **storage_geometry_run_kwargs(),
                 camera_session=camera_session,
                 end_to_end_timing_sink=view_timings[2],
             )
@@ -1045,6 +714,12 @@ def run_one_storage_cycle(
                 candidate,
                 continue_to_second_capture=(candidate.capture_index == 1),
             )
+            if (candidate.spacer_plan is not None
+                    and candidate.spacer_plan.decision == "no_storage_space"):
+                print(
+                    f"[STORAGE NO_SPACE] {candidate.label}: "
+                    "最大隙間が本の厚さ以下 -> 挿入せず別の撮影候補を検討"
+                )
 
         if any(candidate.usable for candidate in candidates):
             selected_candidate, selection_reason = select_best_storage_capture(
@@ -1094,7 +769,7 @@ def run_one_storage_cycle(
                     f"ret={third_capture_move_ret}"
                 )
 
-            wait_xarm_motion_done()
+            wait_xarm_motion_done(xarm7)
             third_capture_state = xarm7.get_state()
             third_capture_error = int(xarm7.arm.error_code)
             third_capture_warn = int(xarm7.arm.warn_code)
@@ -1118,12 +793,14 @@ def run_one_storage_cycle(
             third_recognition_error: str | None = None
             view_timings[3] = {}
             print("\n========== STORAGE 3rd CAPTURE ==========")
+            time.sleep(STORAGE_SETTLE_AFTER_MOVE_SEC)
             try:
                 third_result = run_capture_and_pca_depth_space(
+                    recognition_profile="E_noD",
                     out_dir=third_capture_root,
                     after_capture_callback=None,
                     show_debug_images=not AUTO_RUN,
-                    target_3d_mode=STORAGE_TARGET_3D_MODE,
+                    **storage_geometry_run_kwargs(),
                     camera_session=camera_session,
                     end_to_end_timing_sink=view_timings[3],
                 )
@@ -1182,6 +859,12 @@ def run_one_storage_cycle(
             log_storage_capture_candidate(third_candidate)
 
             if not third_candidate.usable:
+                if (third_candidate.spacer_plan is not None
+                        and third_candidate.spacer_plan.decision == "no_storage_space"):
+                    print(
+                        "[STORAGE NO_SPACE] 3rd: 最大隙間が本の厚さ以下。"
+                        "3視点とも挿入できないため、現在の本を保持したまま停止します。"
+                    )
                 raise RuntimeError(
                     "[STORAGE THREE-VIEW SELECTION FAILED]\n"
                     f"1st: {first_candidate.failure_reason}\n"
@@ -1232,6 +915,23 @@ def run_one_storage_cycle(
             space_type=decision.classification,
         )
         spacer_plan = selected_candidate.spacer_plan
+        # G_max > book certifies only that a candidate exists.
+        # Direct insertion also requires G_min >= 2*book; otherwise the
+        # planner supplies a vetted right-/left-tilt spacer classification.
+        if decision.classification == "triangular_left_tilted":
+            motion_mode = "right_book_tilt_with_spacer"
+        elif decision.classification == "triangular_right_tilted":
+            motion_mode = "left_book_tilt_with_spacer"
+        elif decision.classification in {"rectangular", "direct_insert"}:
+            motion_mode = "direct_insert_without_spacer"
+        else:
+            raise RuntimeError(
+                f"unsupported motion classification: {decision.classification}"
+            )
+        print(
+            "[STORAGE SELECTED METHOD] capacity=AVAILABLE; "
+            f"classification={decision.classification}; method={motion_mode}"
+        )
         rectangular_bottleneck_info = (
             selected_candidate.rectangular_bottleneck_info
         )
@@ -1273,40 +973,65 @@ def run_one_storage_cycle(
         )
         spacer_command_angle_deg = spacer_plan.spacer_command_angle_deg
 
-        # 左右の傾斜時に、210mmの書籍長さから横方向変位を算出し、
-        # arcsin(変位/50 mm)でSP_ROTの回転角度を決める。
-        # asinの入力は[0, 1]に制限し、角度の符号は従来どおり維持する。
+        # 左右傾斜のSP_ROTと、1回目挿入直前のxArm Y移動を決定する。
+        # α=90-image_angle（実世界左傾きで負、右傾きで正）。
+        # SP_ROTは傾斜角の絶対値に比例させる。
+        # θは 90deg - abs(α)/2 を上限とする（θ + abs(α)/2 <= 90deg）。
+        # θ=clip((H/D - 傾斜補正係数)*abs(α), 0, 90 - abs(α)/2)[deg]。
+        # Dには従来のSP_ROT_ASIN_DISPLACEMENT_MMを利用する（変数名のみ旧称）。
+        # 実世界左右の傾きに応じたY移動式・符号は維持する。
+        tilted_pre_insert_y_mm = 0.0
         if decision.classification in {
             "triangular_left_tilted", "triangular_right_tilted"
         } and spacer_plan.spacer_required:
             guide_angle = decision.image_guide_angle_deg
             if guide_angle is None or not np.isfinite(guide_angle):
-                raise RuntimeError("SP_ROT arcsin: invalid image guide angle")
+                raise RuntimeError("SP_ROT/y motion: invalid image guide angle")
             if spacer_command_angle_deg is None:
-                raise RuntimeError("SP_ROT arcsin: original command angle missing")
-            signed_roll_offset_deg = 90.0 - float(guide_angle)
-            if abs(signed_roll_offset_deg) > MAX_REACH_ROLL_DEG:
+                raise RuntimeError("SP_ROT/y motion: original command angle missing")
+            alpha_deg = 90.0 - float(guide_angle)
+            if abs(alpha_deg) > MAX_REACH_ROLL_DEG:
+                raise RuntimeError(f"SP_ROT/y motion: excessive tilt {alpha_deg:+.2f} deg")
+            displacement_mm = TILTED_MOTION_BOOK_HEIGHT_MM * np.sin(np.deg2rad(alpha_deg))
+            # Y移動の割合は config に集約。実世界右のみ -Y に固定。
+            y_scale = (LEFT_TILTED_Y_TRAVEL_SCALE if decision.classification == "triangular_right_tilted"
+                       else RIGHT_TILTED_Y_TRAVEL_SCALE)
+            tilted_pre_insert_y_mm = float(
+                -abs(y_scale * displacement_mm)
+                if decision.classification == "triangular_left_tilted"
+                else y_scale * displacement_mm
+            )
+            # 初期の小角度近似と同じ一定傾きでSP_ROTを増加させる。
+            # 上限は本の傾きごとに変化し、90deg - abs(alpha_deg)/2とする。
+            linear_gain = (
+                TILTED_MOTION_BOOK_HEIGHT_MM / SP_ROT_ASIN_DISPLACEMENT_MM
+                - SP_ROT_TILT_REDUCTION_FACTOR
+            )
+            if not np.isfinite(linear_gain) or linear_gain <= 0.0:
                 raise RuntimeError(
-                    f"SP_ROT arcsin: excessive tilt {signed_roll_offset_deg:+.2f} deg"
+                    "SP_ROT linear gain must be positive: "
+                    f"H={TILTED_MOTION_BOOK_HEIGHT_MM}, "
+                    f"D={SP_ROT_ASIN_DISPLACEMENT_MM}, "
+                    f"factor={SP_ROT_TILT_REDUCTION_FACTOR}"
                 )
-            lateral_displacement_mm = 210.0* abs(
-                np.sin(np.deg2rad(signed_roll_offset_deg))
-            )
-            ratio = min(1.0, lateral_displacement_mm /35.0)
+            theta_unclamped_deg = linear_gain * abs(alpha_deg)
+            theta_limit_deg = max(0.0, 90.0 - 0.5 * abs(alpha_deg))
+            theta_deg = float(np.clip(theta_unclamped_deg, 0.0, theta_limit_deg))
             original_spacer_angle_deg = float(spacer_command_angle_deg)
-            angle_magnitude_deg = float(np.rad2deg(np.arcsin(ratio)))
             spacer_command_angle_deg = float(np.copysign(
-                angle_magnitude_deg, original_spacer_angle_deg
+                theta_deg, original_spacer_angle_deg
             ))
+            print("\n[TILTED PRE-INSERT Y / SP_ROT]")
+            print(f"classification={decision.classification}, alpha={alpha_deg:+.2f}deg")
+            print(f"Y={y_scale:.1f}*H*sin(alpha)={tilted_pre_insert_y_mm:+.2f}mm")
             print(
-                "[TILTED SP_ROT ARCSIN 200MM] "
-                f"classification={decision.classification}, "
-                f"roll_offset={signed_roll_offset_deg:+.2f} deg, "
-                f"displacement={lateral_displacement_mm:.2f} mm, "
-                f"ratio={ratio:.3f}, "
-                f"angle={original_spacer_angle_deg:+.2f} "
-                f"-> {spacer_command_angle_deg:+.2f} deg"
+                f"theta=clip((H/D-factor)*abs(alpha),0,90-abs(alpha)/2) "
+                f"= clip({linear_gain:.3f}*{abs(alpha_deg):.2f},0,{theta_limit_deg:.2f}) "
+                f"= {theta_deg:.2f}deg"
             )
+            if theta_unclamped_deg > theta_limit_deg:
+                print(f"[NOTICE] SP_ROT angle capped at {theta_limit_deg:.2f}deg (90-abs(alpha)/2)")
+            print(f"signed SP_ROT={spacer_command_angle_deg:+.2f}deg")
 
         # 認識画像 final_space_target_point.png の点をそのまま使用
         # 分類ごとの左右境界への目標点変更は行わない
@@ -1650,7 +1375,7 @@ def run_one_storage_cycle(
                 np.sin(actual_rpy - expected_rpy), np.cos(actual_rpy - expected_rpy)
             ))
             print("[LEFT-BOOK REACH RPY] approach errors [deg] =", rpy_error.tolist())
-            if np.any(np.abs(rpy_error) > 0.3):
+            if np.any(np.abs(rpy_error) > TILTED_REACH_RPY_TOLERANCE_DEG):
                 raise RuntimeError("left-book reach RPY not achieved; stop before forward motion")
 
         # Already at the final reach point; do not make a second +X 50 mm move.
@@ -1673,6 +1398,7 @@ def run_one_storage_cycle(
                 return False
 
         pre_insert_original_pose = None
+        restore_roll_offset_deg = 0.0
         if spacer_required:
             if spacer_command_angle_deg is None:
                 raise RuntimeError("geometry-based spacer command is missing")
@@ -1717,90 +1443,38 @@ def run_one_storage_cycle(
                 )
                 if support_plan is None:
                     raise RuntimeError("RIGHT tilted support plan missing")
-                y_travel_mm = -float(support_plan.arm_right_total_mm)
+                y_travel_mm = float(tilted_pre_insert_y_mm)
                 pre_insert_original_pose = np.asarray(
                     xarm7.get_tcp_pose(is_radian=True), dtype=np.float64,
                 ).reshape(6).copy()
-                open_right_tilted_with_y(
+                restore_roll_offset_deg = open_tilted_spacer_y_roll_parallel(
                     hand_worker=hand_worker,
                     xarm7=xarm7,
-                    command_angle_deg=float(spacer_command_angle_deg),
-                    travel_y_mm=y_travel_mm,
-                    yaw_offset_deg=-STORAGE_PRE_INSERT_YAW_DEG,
+                    classification=decision.classification,
+                    spacer_command_angle_deg=float(spacer_command_angle_deg),
+                    tilted_pre_insert_y_mm=y_travel_mm,
+                    image_guide_angle_deg=float(decision.image_guide_angle_deg),
+                    pre_insert_original_pose=pre_insert_original_pose,
+                    motion_records=motion_records,
+                    motion_log_path=motion_log_path,
                 )
                 # Keep SP_ROT open for insertion, like the LEFT-book case.
                 # The existing common reset runs after insertion.
             elif decision.classification == "triangular_right_tilted":
-                print(
-                    "[STORAGE SIDE MAPPING] image-right tilted boundary = "
-                    "real-world left tilted book"
+                if left_tilt_original_pose is None:
+                    raise RuntimeError("left-tilted original reach pose missing")
+                pre_insert_original_pose = left_tilt_original_pose.copy()
+                restore_roll_offset_deg = open_tilted_spacer_y_roll_parallel(
+                    hand_worker=hand_worker,
+                    xarm7=xarm7,
+                    classification=decision.classification,
+                    spacer_command_angle_deg=float(spacer_command_angle_deg),
+                    tilted_pre_insert_y_mm=float(tilted_pre_insert_y_mm),
+                    image_guide_angle_deg=float(decision.image_guide_angle_deg),
+                    pre_insert_original_pose=pre_insert_original_pose,
+                    motion_records=motion_records,
+                    motion_log_path=motion_log_path,
                 )
-                print("\n[STORAGE SPACER TIMING]")
-                print(
-                    "rotation start delay = "
-                    f"{SPACER_ROTATION_START_DELAY_SEC:.3f} sec"
-                )
-                print(
-                    "rotation reset advance = "
-                    f"{SPACER_ROTATION_RESET_ADVANCE_SEC:.3f} sec"
-                )
-                left_virtual_initial_state = None
-                left_virtual_initial_pose = None
-                left_virtual_initial_tip = None
-                if ENABLE_SPACER_VIRTUAL_TCP:
-                    if SPACER_VIRTUAL_TCP_GEOMETRY is None:
-                        raise RuntimeError(
-                            "spacer virtual TCP geometry disappeared at runtime"
-                        )
-                    left_virtual_initial_state = (
-                        _read_spacer_virtual_tcp_state()
-                    )
-                    left_virtual_initial_pose = np.asarray(
-                        xarm7.get_tcp_pose(is_radian=True),
-                        dtype=np.float64,
-                    ).reshape(6)
-                    left_virtual_initial_tip = (
-                        calculate_spacer_tip_position_robot(
-                            left_virtual_initial_pose,
-                            _require_spacer_virtual_tcp_geometry(),
-                            sp_lin_position_steps=(
-                                left_virtual_initial_state
-                                .sp_lin_position_steps
-                            ),
-                            sp_rot_angle_deg=(
-                                left_virtual_initial_state.sp_rot_angle_deg
-                            ),
-                        )
-                    )
-                time.sleep(SPACER_ROTATION_START_DELAY_SEC)
-
-                # 左の本が傾いている場合：SP_ROTだけ回転する。
-                # xArmの+Y 10 mm移動は一時的に無効化。
-                hand_worker.rotate_spacer(float(spacer_command_angle_deg))
-                assert_xarm_normal(xarm7)
-                print(
-                    "[LEFT-TILTED SPACER] "
-                    f"SP_ROT rotation {float(spacer_command_angle_deg):+.2f} deg "
-                    "completed; xArm +Y movement skipped"
-                )
-                if ENABLE_SPACER_VIRTUAL_TCP:
-                    if (
-                        left_virtual_initial_state is None
-                        or left_virtual_initial_pose is None
-                        or left_virtual_initial_tip is None
-                    ):
-                        raise RuntimeError(
-                            "LEFT virtual TCP diagnostic state is incomplete"
-                        )
-                    _record_left_tilted_virtual_tcp_rotation(
-                        xarm7=xarm7,
-                        initial_tcp_pose=left_virtual_initial_pose,
-                        initial_state=left_virtual_initial_state,
-                        initial_tip_robot_mm=left_virtual_initial_tip,
-                        sp_lin_target_steps=SP_LIN_FRONT,
-                        records=motion_records,
-                        log_path=motion_log_path,
-                    )
             print(
                 "[STORAGE SPACER] SP_LIN stays extended during insertion; "
                 "SP_ROT remains deployed during insertion"
@@ -1909,21 +1583,24 @@ def run_one_storage_cycle(
 
         # 実世界の左側書籍が傾斜する場合
         elif spacer_required and decision.classification == "triangular_right_tilted":
-            # RPY was already applied in the 0911 approach. No second rotation.
-            if left_tilt_original_pose is None:
+            # Roll was set to base-|alpha|/2 during the parallel SP_ROT+Y MoveL.
+            if pre_insert_original_pose is None:
                 raise RuntimeError("left-tilted original reach pose missing")
-            pre_insert_original_pose = left_tilt_original_pose.copy()
             actual_tilted_pose = np.asarray(
                 xarm7.get_tcp_pose(is_radian=True), dtype=np.float64,
             ).reshape(6)
-            target_rpy = pre_insert_original_pose[3:6] + np.asarray(
-                left_tilt_approach_rpy_offsets, dtype=np.float64
-            )
+            target_rpy = np.asarray([
+                float(pre_insert_original_pose[3])
+                - np.deg2rad(restore_roll_offset_deg),
+                float(pre_insert_original_pose[4])
+                + np.deg2rad(LEFT_BOOK_TILTED_REACH_PITCH_DEG),
+                float(pre_insert_original_pose[5]),
+            ], dtype=np.float64)
             orientation_error_deg = np.rad2deg(np.arctan2(
                 np.sin(actual_tilted_pose[3:6] - target_rpy),
                 np.cos(actual_tilted_pose[3:6] - target_rpy),
             ))
-            print("[LEFT-BOOK PRE-INSERT] RPY already applied at reaching")
+            print("[LEFT-BOOK PRE-INSERT] Y+Roll+Yaw completed during SP_ROT")
             print("[LEFT-BOOK PRE-INSERT] orientation errors [deg] =", orientation_error_deg.tolist())
             if abs(orientation_error_deg[0]) > 0.3 or abs(orientation_error_deg[1]) > 0.3 or abs(orientation_error_deg[2]) > STORAGE_INSERT_YAW_TOLERANCE_DEG:
                 raise RuntimeError("left-tilted RPY does not match reaching target; abort insertion")
@@ -1939,69 +1616,21 @@ def run_one_storage_cycle(
         )
 
 
-        # Left-book tilt: complete the Roll/Pitch/Yaw restoration BEFORE +X insertion.
-        # The spacer has already rotated while the xArm moved +Y by 10 mm.
-        if spacer_required and decision.classification == "triangular_right_tilted":
-            if pre_insert_original_pose is None:
-                raise RuntimeError("LEFT tilted original pose is missing")
-
-            restore_start_pose = np.asarray(
-                xarm7.get_tcp_pose(is_radian=True), dtype=np.float64,
-            ).reshape(6)
-            restore_target_pose = restore_start_pose.copy()  # hold current XYZ
-            # SP_ROTにも使用した傾斜角の1/2をRollに適用する。
-            # 同一の値を使うことで回転角と挿入姿勢の補正を揃える。
-            left_book_tilt_deg = abs(
-                90.0 - float(decision.image_guide_angle_deg)
+        # RIGHT tilt: restore only Yaw. Roll is kept unchanged throughout.
+        # LEFT tilt: Roll and Yaw both reached their targets during opening,
+        # so skip the formerly sequential RPY restoration entirely.
+        if spacer_required and decision.classification == "triangular_left_tilted":
+            restored_roll_offset_deg = restore_tilted_pre_insert_rpy(
+                xarm7=xarm7,
+                classification=decision.classification,
+                spacer_required=spacer_required,
+                image_guide_angle_deg=float(decision.image_guide_angle_deg),
+                pre_insert_original_pose=pre_insert_original_pose,
+                motion_records=motion_records,
+                motion_log_path=motion_log_path,
             )
-            restore_roll_offset_deg = left_book_tilt_deg / 2.0
-            restore_target_pose[3] = (
-                float(pre_insert_original_pose[3])
-                - np.deg2rad(restore_roll_offset_deg)
-            )
-            restore_target_pose[4] = float(pre_insert_original_pose[4])
-            restore_target_pose[5] = float(pre_insert_original_pose[5])
-
-            print("\n[LEFT-BOOK PRE-INSERT RPY RESTORE]")
-            print("start pose =", restore_start_pose.tolist())
-            print("target pose =", restore_target_pose.tolist())
-            motion_records.append({
-                "type": "motion_command",
-                "label": "LEFT-BOOK PRE-INSERT RPY RESTORE (XYZ fixed)",
-                "start_tcp_pose_mm_rad": restore_start_pose.tolist(),
-                "target_tcp_pose_mm_rad": restore_target_pose.tolist(),
-                "velocity_mm_s": float(LEFT_TILTED_PRE_INSERT_YAW_VELOCITY_MM_S),
-                "acceleration_mm_s2": float(LEFT_TILTED_PRE_INSERT_YAW_ACCELERATION_MM_S2),
-            })
-            _save_storage_0911_motion_log(motion_log_path, motion_records)
-
-            restore_ret = xarm7._moveL(
-                restore_target_pose.tolist(),
-                float(LEFT_TILTED_PRE_INSERT_YAW_VELOCITY_MM_S),
-                float(LEFT_TILTED_PRE_INSERT_YAW_ACCELERATION_MM_S2),
-                False,
-            )
-            if restore_ret != 0:
-                raise RuntimeError(
-                    f"LEFT tilted pre-insert RPY restore failed: ret={restore_ret}"
-                )
-            wait_xarm_motion_done()
-            assert_xarm_normal(xarm7)
-            restored_pose = np.asarray(
-                xarm7.get_tcp_pose(is_radian=True), dtype=np.float64,
-            ).reshape(6)
-            xyz_error_mm = restored_pose[:3] - restore_target_pose[:3]
-            rpy_error_deg = np.rad2deg(np.arctan2(
-                np.sin(restored_pose[3:6] - restore_target_pose[3:6]),
-                np.cos(restored_pose[3:6] - restore_target_pose[3:6]),
-            ))
-            print("XYZ restoration error [mm] =", xyz_error_mm.tolist())
-            print("RPY restoration error [deg] =", rpy_error_deg.tolist())
-            if np.any(np.abs(xyz_error_mm) > STORAGE_INSERT_XYZ_TOLERANCE_MM):
-                raise RuntimeError("LEFT tilted XYZ changed during RPY restore")
-            if np.any(np.abs(rpy_error_deg) > STORAGE_INSERT_YAW_TOLERANCE_DEG):
-                raise RuntimeError("LEFT tilted RPY restore incomplete")
-            print("[LEFT-BOOK] RPY restored; ready for +X insertion")
+            if abs(restored_roll_offset_deg - restore_roll_offset_deg) > 1e-6:
+                raise RuntimeError("parallel Roll offset and Yaw restore offset disagree")
 
         # Start SP_ROT reverse 1 second after the xArm insertion command starts.
         insertion_command_started = threading.Event()
@@ -2010,25 +1639,16 @@ def run_one_storage_cycle(
         insertion_reverse_errors: list[Exception] = []
         insertion_reverse_thread = None
 
-        def reverse_sp_rot_one_second_after_insert() -> None:
-            try:
-                insertion_command_started.wait()
-                if insertion_reverse_cancel.wait(1.0):
-                    return
-                angle = float(SPACER_RESET_OVERSHOOT_DEG)
-                if not (np.isfinite(angle) and 0.0 < angle <= 15.0):
-                    raise ValueError(f"invalid SP_ROT reverse angle: {angle}")
-                print(f"[INSERT +1s] SP_ROT reverse to {-angle:+.2f} deg")
-                hand_worker.rotate_spacer(-angle)
-                print("[INSERT +1s] SP_ROT reverse complete")
-            except Exception as exc:
-                insertion_reverse_errors.append(exc)
-            finally:
-                insertion_reverse_done.set()
-
         if spacer_required:
             insertion_reverse_thread = threading.Thread(
                 target=reverse_sp_rot_one_second_after_insert,
+                kwargs=dict(
+                    hand_worker=hand_worker,
+                    insertion_command_started=insertion_command_started,
+                    insertion_reverse_cancel=insertion_reverse_cancel,
+                    insertion_reverse_done=insertion_reverse_done,
+                    insertion_reverse_errors=insertion_reverse_errors,
+                ),
                 name="storage_sp_rot_reverse_after_1s",
                 daemon=False,
             )
@@ -2036,126 +1656,21 @@ def run_one_storage_cycle(
 
         try:
             if pre_insert_original_pose is not None:
-                start_insert_pose = np.asarray(
-                    xarm7.get_tcp_pose(is_radian=True), dtype=np.float64,
-                ).reshape(6)
-                insert_end_pose = start_insert_pose.copy()
-                insert_end_pose[0] += float(INSERT_WITH_SPACER_MM)
-                # 2回目の挿入では、高いリーチ姿勢からのZ下降を+X挿入と同じMoveLに統合する。
-                if decision.classification in {
-                    "triangular_left_tilted",
-                    "triangular_right_tilted",
-                }:
-                    if tilted_reach_z_offset_mm is None:
-                        raise RuntimeError("tilted high-reach Z offset is missing")
-                    insert_end_pose[2] += float(
-                        normal_reach_target_xyz[2] - reach_target_xyz[2]
-                    )
-                # Right-side tilted book only: advance +X and +Y simultaneously.
-                # LEFT-book tilt has already restored RPY before this MoveL.
-                if decision.classification == "triangular_left_tilted":
-                    insert_end_pose[1] += RIGHT_TILTED_INSERT_Y_MM
-                # LEFT-book tilt: hold restored Roll/Pitch/Yaw during +X.
-                # RIGHT-book tilt: restore Yaw only (Pitch was not modified).
-
-                if decision.classification == "triangular_right_tilted":
-                    insert_end_pose[3] = (
-                        float(pre_insert_original_pose[3])
-                        - np.deg2rad(restore_roll_offset_deg)
-                    )
-
-                # 左右とも挿入時にPitchを元の姿勢に戻す
-                if decision.classification in {
-                    "triangular_left_tilted",
-                    "triangular_right_tilted",
-                }:
-                    if decision.classification == "triangular_left_tilted":
-                        insert_end_pose[4] = (
-                            float(pre_insert_original_pose[4])
-                            - np.deg2rad(LEFT_BOOK_TILTED_REACH_PITCH_DEG)
-                        )
-                    else:
-                        insert_end_pose[4] = float(pre_insert_original_pose[4])
-
-                insert_end_pose[5] = float(pre_insert_original_pose[5])
-
-                print("\n[0911 SPACER INSERT WITH YAW RESTORE]")
-                print("start pose =", start_insert_pose.tolist())
-                print("target pose =", insert_end_pose.tolist())
-                print("robot +X distance [mm] =", float(INSERT_WITH_SPACER_MM))
-                print("robot +Y distance [mm] =",
-                      RIGHT_TILTED_INSERT_Y_MM if decision.classification == "triangular_left_tilted" else 0.0)
-                print("Roll/Pitch/Yaw restored before insertion; holding orientation" if decision.classification == "triangular_right_tilted" else "Yaw restores during the same MoveL")
-                motion_records.append({
-                    "type": "motion_command",
-                    "label": "0911 SPACER INSERT WITH YAW RESTORE",
-                    "start_tcp_pose_mm_rad": start_insert_pose.tolist(),
-                    "target_tcp_pose_mm_rad": insert_end_pose.tolist(),
-                    "velocity_mm_s": float(spacer_insert_velocity),
-                    "acceleration_mm_s2": float(spacer_insert_acceleration),
-                })
-                _save_storage_0911_motion_log(motion_log_path, motion_records)
-                if spacer_required:
-                    insertion_command_started.set()
-                ret = xarm7._moveL(
-                    insert_end_pose.tolist(),
-                    float(spacer_insert_velocity),
-                    float(spacer_insert_acceleration),
-                    False,
+                spacer_insert_pose = execute_storage_first_insert(
+                    xarm7=xarm7,
+                    classification=decision.classification,
+                    spacer_required=spacer_required,
+                    pre_insert_original_pose=pre_insert_original_pose,
+                    restore_roll_offset_deg=restore_roll_offset_deg,
+                    tilted_reach_z_offset_mm=tilted_reach_z_offset_mm,
+                    normal_reach_target_xyz=normal_reach_target_xyz,
+                    reach_target_xyz=reach_target_xyz,
+                    spacer_insert_velocity=spacer_insert_velocity,
+                    spacer_insert_acceleration=spacer_insert_acceleration,
+                    motion_records=motion_records,
+                    motion_log_path=motion_log_path,
+                    on_start=insertion_command_started.set,
                 )
-                if ret != 0:
-                    raise RuntimeError(f"Yaw-restoring insertion failed: ret={ret}")
-                spacer_insert_pose = np.asarray(
-                    xarm7.get_tcp_pose(is_radian=True), dtype=np.float64,
-                ).reshape(6)
-                final_yaw_error = np.arctan2(
-                    np.sin(spacer_insert_pose[5] - pre_insert_original_pose[5]),
-                    np.cos(spacer_insert_pose[5] - pre_insert_original_pose[5]),
-                )
-                print("after insert TCP =", spacer_insert_pose.tolist())
-                position_error_xyz = insert_end_pose[:3] - spacer_insert_pose[:3]
-                print("insertion XYZ target error [mm] =", position_error_xyz.tolist())
-                xarm_state = xarm7.get_state()
-                xarm_error = int(xarm7.arm.error_code)
-                if xarm_state in (4, 5) or xarm_error != 0:
-                    raise RuntimeError(
-                        f"xArm abnormal after insertion: state={xarm_state}, error={xarm_error}"
-                    )
-                if np.any(np.abs(position_error_xyz) > STORAGE_INSERT_XYZ_TOLERANCE_MM):
-                    raise RuntimeError(
-                        "Insertion XYZ target not reached; stop before spacer reset/retraction: "
-                        f"error_xyz_mm={position_error_xyz.tolist()}"
-                    )
-                if decision.classification == "triangular_right_tilted":
-                    final_pitch_error = np.arctan2(
-                        np.sin(spacer_insert_pose[4] - pre_insert_original_pose[4]),
-                        np.cos(spacer_insert_pose[4] - pre_insert_original_pose[4]),
-                    )
-                    print(f"Pitch restoration error = {np.rad2deg(final_pitch_error):+.3f} deg")
-                if decision.classification == "triangular_left_tilted":
-                    expected_pitch = (
-                        float(pre_insert_original_pose[4])
-                        - np.deg2rad(LEFT_BOOK_TILTED_REACH_PITCH_DEG)
-                    )
-
-                    final_pitch_error = np.arctan2(
-                        np.sin(spacer_insert_pose[4] - expected_pitch),
-                        np.cos(spacer_insert_pose[4] - expected_pitch),
-                    )
-
-                    print(
-                        "[RIGHT-BOOK INSERT] Pitch restoration error = "
-                        f"{np.rad2deg(final_pitch_error):+.3f} deg"
-                    )
-
-                    if abs(np.rad2deg(final_pitch_error)) > STORAGE_INSERT_YAW_TOLERANCE_DEG:
-                        raise RuntimeError(
-                            "RIGHT-book Pitch did not return to the original angle"
-                        )
-
-                print(f"Yaw restoration error = {np.rad2deg(final_yaw_error):+.3f} deg")
-                if abs(np.rad2deg(final_yaw_error)) > STORAGE_INSERT_YAW_TOLERANCE_DEG:
-                    raise RuntimeError("Yaw did not return to the pre-tilt angle")
             else:
                 if spacer_required:
                     insertion_command_started.set()
@@ -2187,50 +1702,6 @@ def run_one_storage_cycle(
 
         # Final push and release-height lowering use ONE Cartesian motion.
         # Do not issue an additional Z move after this function.
-        def final_push_with_z_lowering() -> np.ndarray:
-            start_pose = np.asarray(
-                xarm7.get_tcp_pose(is_radian=True), dtype=float,
-            ).reshape(6)
-            target_pose = start_pose.copy()
-            target_pose[0] += float(FINAL_BOOK_PUSH_MM)
-            target_pose[2] -= float(STORAGE_RELEASE_LOWER_Z_MM)
-            print("\n[0911 FINAL PUSH + RELEASE Z SIMULTANEOUS]")
-            print("start pose =", start_pose.tolist())
-            print("target pose =", target_pose.tolist())
-            print(f"command dX={FINAL_BOOK_PUSH_MM:+.2f} mm, "
-                  f"dZ={-STORAGE_RELEASE_LOWER_Z_MM:+.2f} mm")
-            motion_records.append({
-                "type": "motion_command",
-                "label": "0911 FINAL PUSH + RELEASE Z SIMULTANEOUS",
-                "start_tcp_pose_mm_rad": start_pose.tolist(),
-                "target_tcp_pose_mm_rad": target_pose.tolist(),
-                "velocity_mm_s": float(FINAL_BOOK_PUSH_VELOCITY_MM_S),
-                "acceleration_mm_s2": float(FINAL_BOOK_PUSH_ACCELERATION_MM_S2),
-            })
-            _save_storage_0911_motion_log(motion_log_path, motion_records)
-            ret = xarm7._moveL(
-                target_pose.tolist(),
-                float(FINAL_BOOK_PUSH_VELOCITY_MM_S),
-                float(FINAL_BOOK_PUSH_ACCELERATION_MM_S2),
-                False,
-            )
-            if ret != 0:
-                raise RuntimeError(f"final simultaneous XZ MoveL failed: ret={ret}")
-            actual = np.asarray(
-                xarm7.get_tcp_pose(is_radian=True), dtype=float,
-            ).reshape(6)
-            xyz_error = target_pose[:3] - actual[:3]
-            state = xarm7.get_state()
-            error = int(xarm7.arm.error_code)
-            print("[FINAL XZ] actual pose =", actual.tolist())
-            print("[FINAL XZ] XYZ target error [mm] =", xyz_error.tolist())
-            if (state in (4, 5) or error != 0
-                    or np.any(np.abs(xyz_error) > STORAGE_INSERT_XYZ_TOLERANCE_MM)):
-                raise RuntimeError("final XZ pose was not reached: "
-                                   f"state={state}, error={error}, "
-                                   f"xyz_error={xyz_error.tolist()}")
-            return actual
-
         if spacer_required:
             print("\n[STORAGE SPACER TIMING]")
             print(
@@ -2263,73 +1734,18 @@ def run_one_storage_cycle(
             rotation_overtravel_done = threading.Event()
             rotation_home_done = threading.Event()
 
-            def reset_then_retract_during_final_push() -> None:
-                try:
-                    start_gate.wait()
-                    angle = float(SPACER_RESET_OVERSHOOT_DEG)
-                    hold_sec = 1.0  # seconds after SP_LIN start acknowledgement
-                    if not (np.isfinite(angle) and 0.0 < angle <= 15.0):
-                        raise ValueError(f"invalid SP_ROT reverse overshoot: {angle}")
-                    if not (np.isfinite(hold_sec) and hold_sec >= 0.0):
-                        raise ValueError(f"invalid SP_ROT overshoot hold: {hold_sec}")
-
-                    # Reversal was initiated during insertion; do not command it twice.
-                    if not insertion_reverse_done.wait(timeout=ONE_SHOT_SP_LIN_BACK_TIMEOUT_SEC):
-                        raise RuntimeError("timed out waiting for insertion-time SP_ROT reverse")
-                    if insertion_reverse_errors:
-                        raise RuntimeError(
-                            f"insertion-time SP_ROT reverse failed: {insertion_reverse_errors[0]!r}"
-                        )
-                    if insertion_reverse_cancel.is_set():
-                        raise RuntimeError("insertion-time SP_ROT reverse was cancelled")
-                    mechanism_status["rotation_overtravel"] = True
-                    rotation_overtravel_done.set()
-
-                    # SP_ROT -15°の完了を確認した直後にSP_LIN収縮を開始する。
-                    print("[PARALLEL DXL] SP_ROT -15 done -> start SP_LIN BACK")
-                    print("[SP_LIN BACK] starting retraction and PWM detection")
-
-                    started = hand_worker.contract_sp_lin_2_start(
-                        timeout_sec=20.0,
-                    )
-
-                    if started is not True:
-                        raise RuntimeError("SP_LIN background start failed")
-
-                    mechanism_status["linear_command_sent"] = True
-                    lin_start_ack_time = time.monotonic()
-                    print("[SP_LIN BACK] background start acknowledged")
-
-                    # 正常開始を確認できた場合だけ、1秒後にSP_ROTを0°へ戻す。
-                    # SP_LINの収縮/PWM監視はworker内で並列実行される。
-                    remaining = hold_sec - (time.monotonic() - lin_start_ack_time)
-                    if remaining > 0:
-                        time.sleep(remaining)
-
-                    status = hand_worker.sp_lin_task_status()
-                    if status["failed"]:
-                        raise RuntimeError(
-                            f"SP_LIN failed before SP_ROT reset: {status['error']}"
-                        )
-                    if not status["running"] and not status["completed"]:
-                        raise RuntimeError(
-                            f"SP_LIN state unknown before SP_ROT reset: {status}"
-                        )
-
-                    print("[PARALLEL DXL] SP_LIN start +1s -> SP_ROT reset to 0")
-                    hand_worker.reset_rot(asynchronous=False)
-                    mechanism_status["rotation_reset"] = True
-                    rotation_home_done.set()
-                    print("[PARALLEL DXL] SP_ROT zero restored")
-
-                except Exception as exc:
-                    mechanism_errors.append(exc)
-                    rotation_overtravel_done.set()
-                    rotation_home_done.set()
-                    print(f"[PARALLEL DXL] ERROR: {exc!r}")
-
             mechanism_thread = threading.Thread(
                 target=reset_then_retract_during_final_push,
+                kwargs=dict(
+                    hand_worker=hand_worker, start_gate=start_gate,
+                    insertion_reverse_done=insertion_reverse_done,
+                    insertion_reverse_errors=insertion_reverse_errors,
+                    insertion_reverse_cancel=insertion_reverse_cancel,
+                    mechanism_status=mechanism_status,
+                    mechanism_errors=mechanism_errors,
+                    rotation_overtravel_done=rotation_overtravel_done,
+                    rotation_home_done=rotation_home_done,
+                ),
                 name="storage_parallel_reset_retract",
                 daemon=False,
             )
@@ -2356,7 +1772,13 @@ def run_one_storage_cycle(
 
                 print("[FINAL PUSH] starting combined +X / -Z move")
 
-                final_tcp_pose = final_push_with_z_lowering()
+                final_tcp_pose = execute_storage_final_push_with_z_lowering(
+                    xarm7=xarm7, classification=decision.classification,
+                    spacer_required=spacer_required,
+                    pre_insert_original_pose=pre_insert_original_pose,
+                    motion_records=motion_records, motion_log_path=motion_log_path,
+                    tilted_pre_insert_y_mm=tilted_pre_insert_y_mm,
+                )
             except BaseException as exc:
                 final_push_error = exc
             finally:
@@ -2396,7 +1818,13 @@ def run_one_storage_cycle(
                 "[STORAGE SPACER] no-spacer classification: "
                 "skip reset_rot and SP_LIN retraction"
             )
-            final_tcp_pose = final_push_with_z_lowering()
+            final_tcp_pose = execute_storage_final_push_with_z_lowering(
+                    xarm7=xarm7, classification=decision.classification,
+                    spacer_required=spacer_required,
+                    pre_insert_original_pose=pre_insert_original_pose,
+                    motion_records=motion_records, motion_log_path=motion_log_path,
+                    tilted_pre_insert_y_mm=tilted_pre_insert_y_mm,
+                )
 
         # SDK ret=0 is NOT enough: prior C31 runs reported very short X
         # displacement with large unintended Y/Z motion. Fail closed before
@@ -2405,6 +1833,8 @@ def run_one_storage_cycle(
         if tilted_lower_pose is not None:
             intended_final_xyz = np.asarray(tilted_lower_pose[:3], dtype=float).copy()
         intended_final_xyz[0] += float(FINAL_BOOK_PUSH_MM)
+        if spacer_required and decision.classification == "triangular_right_tilted":
+            intended_final_xyz[1] -= float(tilted_pre_insert_y_mm)
         intended_final_xyz[2] -= float(STORAGE_RELEASE_LOWER_Z_MM)
         final_xyz_error = intended_final_xyz - final_tcp_pose[:3]
         final_state = xarm7.get_state()
@@ -2529,7 +1959,7 @@ def run_one_storage_cycle(
         if spacer_required:
             print("[SP_LIN] waiting for background completion")
 
-            deadline = time.monotonic() + 45.0
+            deadline = time.monotonic() + SP_LIN_TASK_COMPLETION_TIMEOUT_SEC
 
             while True:
                 status = hand_worker.sp_lin_task_status()
@@ -2558,7 +1988,7 @@ def run_one_storage_cycle(
                         "SP_LIN background completion timeout"
                     )
 
-                time.sleep(0.1)
+                time.sleep(SP_LIN_TASK_POLL_INTERVAL_SEC)
 
             print("[SP_LIN] background task completed")
 
@@ -2752,7 +2182,6 @@ def main() -> None:
         return True
 
     return False
-
 
 if __name__ == "__main__":
     while True:

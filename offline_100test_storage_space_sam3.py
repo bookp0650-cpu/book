@@ -6,9 +6,9 @@ The pipeline intentionally implements only the first, inspectable baseline:
 1. infer all ``book spine`` masks with the retrieval checkpoint;
 2. infer all ``book end`` masks with the separate model-only checkpoint;
 3. choose one book end on each side of the detected spine group;
-4. define an inner-edge horizontal ROI and an IQR-filtered spine-height ROI;
+4. define a four-point book-end horizontal ROI and an IQR-filtered spine-height ROI;
 5. subtract the actual spine masks from that ROI; and
-6. split residuals by adjacent obstacle pairs, then retain one local component
+6. split residuals between virtual ROI edges and adjacent spine pairs, then retain one local component
    per pair in its original mask shape.
 
 There are no RealSense, ROS, robot, depth, point-cloud, insertion-target, or
@@ -66,6 +66,12 @@ SAM3_NMS_IOU_THRESHOLD = 0.50
 # its actual mask pixels lies inside the horizontal book-end ROI.
 SPINE_MIN_MASK_AREA_FRACTION_INSIDE_HORIZONTAL_ROI = 0.50
 
+# Robust four-point book-end representation.  The top and bottom bands each
+# contribute a left/right point after largest-component and Tukey-IQR cleanup.
+BOOK_END_REPRESENTATIVE_BAND_RATIO = 0.10
+BOOK_END_REPRESENTATIVE_MIN_BAND_ROWS = 8
+BOOK_END_REPRESENTATIVE_MAX_BAND_ROWS = 64
+
 # Tukey's IQR fences are applied independently to spine y_top and y_bottom.
 VERTICAL_ROI_OUTLIER_IQR_MULTIPLIER = 2.00
 
@@ -82,6 +88,11 @@ CONNECTED_COMPONENT_CONNECTIVITY = 8
 # its SAM3 book-spine mask.  Keep the front mask occupied and reserve exactly
 # this many pixels to the left of each real per-row mask boundary.
 HELD_BOOK_LEFT_OCCLUSION_WIDTH_PX = 45
+HELD_BOOK_OCCLUSION_POLICY_ALL_PAIRS = "all_pairs"
+HELD_BOOK_OCCLUSION_POLICY_ADJACENT_PAIRS = "adjacent_pairs"
+DEFAULT_HELD_BOOK_OCCLUSION_POLICY = (
+    HELD_BOOK_OCCLUSION_POLICY_ADJACENT_PAIRS
+)
 
 # Evaluate the actual continuous opening at the physical book-bottom side
 # (the image-top band), independently from the held-book occlusion width.
@@ -782,16 +793,155 @@ def tukey_iqr_inliers(values: list[int]) -> tuple[np.ndarray, dict[str, Any]]:
     }
 
 
+def book_end_representative_four_points(
+    mask: np.ndarray,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Return robust top-left/top-right/bottom-left/bottom-right mask points."""
+    array = np.asarray(mask, dtype=bool)
+    if array.ndim != 2:
+        raise ValueError(f"book-end mask must be 2D: shape={array.shape}")
+    component_count, labels, stats, _ = cv2.connectedComponentsWithStats(
+        array.astype(np.uint8),
+        connectivity=CONNECTED_COMPONENT_CONNECTIVITY,
+    )
+    if component_count <= 1:
+        raise ValueError("selected book-end mask has no pixels")
+    component_areas = stats[1:, cv2.CC_STAT_AREA]
+    selected_component = 1 + int(np.argmax(component_areas))
+    stable = labels == selected_component
+    occupied_rows = np.flatnonzero(stable.any(axis=1))
+    if not occupied_rows.size:
+        raise ValueError("selected book-end largest component has no rows")
+    requested_band_rows = int(
+        np.ceil(occupied_rows.size * BOOK_END_REPRESENTATIVE_BAND_RATIO)
+    )
+    band_rows = min(
+        max(BOOK_END_REPRESENTATIVE_MIN_BAND_ROWS, requested_band_rows),
+        BOOK_END_REPRESENTATIVE_MAX_BAND_ROWS,
+        max(1, int(np.ceil(occupied_rows.size / 2.0))),
+    )
+    bands = {
+        "top": occupied_rows[:band_rows],
+        "bottom": occupied_rows[-band_rows:],
+    }
+    points: list[dict[str, Any]] = []
+    band_details: dict[str, Any] = {}
+    for band_name, rows in bands.items():
+        boundary_values: dict[str, list[int]] = {"left": [], "right": []}
+        boundary_rows: dict[str, list[int]] = {"left": [], "right": []}
+        for y_value in rows:
+            y = int(y_value)
+            xs = np.flatnonzero(stable[y])
+            if not xs.size:
+                continue
+            boundary_values["left"].append(int(xs.min()))
+            boundary_values["right"].append(int(xs.max()) + 1)
+            boundary_rows["left"].append(y)
+            boundary_rows["right"].append(y)
+        band_details[band_name] = {
+            "input_row_count": int(len(rows)),
+            "row_y_min": int(rows.min()),
+            "row_y_max": int(rows.max()),
+            "boundaries": {},
+        }
+        for boundary_name in ("left", "right"):
+            values = boundary_values[boundary_name]
+            if not values:
+                raise ValueError(
+                    f"book-end {band_name} {boundary_name} band has no pixels"
+                )
+            inliers, statistics = tukey_iqr_inliers(values)
+            kept_values = np.asarray(values, dtype=np.int64)[inliers]
+            kept_rows = np.asarray(
+                boundary_rows[boundary_name], dtype=np.int64
+            )[inliers]
+            x = int(round(float(np.median(kept_values))))
+            y = int(round(float(np.median(kept_rows))))
+            compact_statistics = {
+                key: value
+                for key, value in statistics.items()
+                if key not in {"values_before", "values_after"}
+            }
+            point = {
+                "name": f"{band_name}_{boundary_name}",
+                "band": band_name,
+                "boundary": boundary_name,
+                "x": x,
+                "y": y,
+                "x_coordinate_convention": (
+                    "pixel_index" if boundary_name == "left" else "half_open"
+                ),
+            }
+            points.append(point)
+            band_details[band_name]["boundaries"][boundary_name] = {
+                "representative_point_xy": [x, y],
+                "row_boundary_definition": (
+                    "row_min_x"
+                    if boundary_name == "left"
+                    else "row_max_x_plus_1"
+                ),
+                "representative_method": "median_after_tukey_iqr",
+                "outlier_filter": compact_statistics,
+            }
+    return points, {
+        "method": "largest_component_top_bottom_band_four_points",
+        "component_count": int(component_count - 1),
+        "selected_component_area_px": int(component_areas.max()),
+        "discarded_component_area_px": int(
+            component_areas.sum() - component_areas.max()
+        ),
+        "occupied_row_count": int(occupied_rows.size),
+        "band_ratio": BOOK_END_REPRESENTATIVE_BAND_RATIO,
+        "band_row_count": int(band_rows),
+        "bands": band_details,
+    }
+
+
+def book_end_four_point_roi_boundary(
+    mask: np.ndarray,
+    *,
+    side: str,
+) -> tuple[int, dict[str, Any]]:
+    """Select the requested second-X representative point for one book end."""
+    if side not in {"left", "right"}:
+        raise ValueError(f"unsupported book-end side: {side!r}")
+    points, extraction = book_end_representative_four_points(mask)
+    points_desc = sorted(
+        points,
+        key=lambda item: (-int(item["x"]), int(item["y"]), str(item["name"])),
+    )
+    if side == "left":
+        selected = points_desc[1]
+        rule = "second_largest_x"
+    else:
+        selected = sorted(
+            points,
+            key=lambda item: (int(item["x"]), int(item["y"]), str(item["name"])),
+        )[1]
+        rule = "second_smallest_x"
+    return int(selected["x"]), {
+        "method": "four_representative_points_second_x",
+        "side": side,
+        "selection_rule": rule,
+        "representative_points": points,
+        "points_sorted_by_x_desc": points_desc,
+        "selected_point": selected,
+        "selected_x": int(selected["x"]),
+        "extraction": extraction,
+    }
+
+
 def create_roi(
     spine_masks: np.ndarray,
+    book_end_masks: np.ndarray,
     left_book_end: dict[str, Any] | None,
     right_book_end: dict[str, Any] | None,
     image_shape: tuple[int, int],
 ) -> tuple[list[int] | None, str | None, dict[str, Any]]:
-    """Build inner-edge x ROI, then robust y ROI from overlapping spines."""
+    """Build four-point x ROI, then robust y ROI from overlapping spines."""
     details: dict[str, Any] = {
         "horizontal_boundary_method": (
-            "left book-end right edge to right book-end left edge"
+            "book-end four representative points with second-X selection"
         ),
         "spine_overlap_method": "actual mask area fraction inside horizontal ROI",
         "spine_overlap_threshold": (
@@ -810,13 +960,14 @@ def create_roi(
     if left_book_end is not None:
         left_index = int(left_book_end["index"])
         left_bbox = left_book_end["bbox_xyxy"]
-        # bbox_xyxy is half-open: x2 is immediately after the maximum mask x.
-        left_x = int(left_bbox[2])
+        left_x, left_boundary = book_end_four_point_roi_boundary(
+            book_end_masks[left_index],
+            side="left",
+        )
         details["left_book_end_boundary"] = {
             "book_end_index": left_index,
-            "method": "selected_book_end_mask_right_edge",
+            **left_boundary,
             "bbox_xyxy": left_bbox,
-            "selected_x": left_x,
         }
     else:
         left_x = 0
@@ -827,13 +978,14 @@ def create_roi(
     if right_book_end is not None:
         right_index = int(right_book_end["index"])
         right_bbox = right_book_end["bbox_xyxy"]
-        # bbox_xyxy is half-open: x1 is the minimum occupied mask x.
-        right_x = int(right_bbox[0])
+        right_x, right_boundary = book_end_four_point_roi_boundary(
+            book_end_masks[right_index],
+            side="right",
+        )
         details["right_book_end_boundary"] = {
             "book_end_index": right_index,
-            "method": "selected_book_end_mask_left_edge",
+            **right_boundary,
             "bbox_xyxy": right_bbox,
-            "selected_x": right_x,
         }
     else:
         right_x = width
@@ -855,7 +1007,7 @@ def create_roi(
     if left_book_end is None or right_book_end is None:
         side = "left" if left_book_end is not None else "right"
         details["horizontal_boundary_method"] = (
-            "single book-end inner edge to opposite image edge"
+            "single book-end four-point boundary to opposite image edge"
         )
         details["single_book_end_crop"] = {
             "book_end_count": 1,
@@ -970,12 +1122,10 @@ def residual_from_roi(
 
 def build_obstacle_sequence(
     spine_masks: np.ndarray,
-    book_end_masks: np.ndarray,
     spine_indices: list[int],
-    left_book_end: dict[str, Any] | None,
-    right_book_end: dict[str, Any] | None,
+    roi: list[int] | None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Build the left-to-right obstacle sequence used for pairwise splitting."""
+    """Build virtual ROI edges plus spines; book-end masks are not obstacles."""
     obstacles: list[dict[str, Any]] = []
 
     def append_obstacle(kind: str, instance_index: int, mask: np.ndarray) -> None:
@@ -995,17 +1145,19 @@ def build_obstacle_sequence(
             }
         )
 
-    if left_book_end is not None:
-        index = int(left_book_end["index"])
-        if 0 <= index < len(book_end_masks):
-            append_obstacle("left_book_end", index, book_end_masks[index])
+    if roi is not None:
+        x1, y1, x2, y2 = (int(value) for value in roi)
+        left_boundary = np.zeros(spine_masks.shape[1:], dtype=bool)
+        right_boundary = np.zeros(spine_masks.shape[1:], dtype=bool)
+        if x2 > x1 and y2 > y1:
+            left_boundary[y1:y2, x1] = True
+            right_boundary[y1:y2, x2 - 1] = True
+            append_obstacle("roi_left_boundary", -1, left_boundary)
     for index in spine_indices:
         if 0 <= index < len(spine_masks):
             append_obstacle("book_spine", index, spine_masks[index])
-    if right_book_end is not None:
-        index = int(right_book_end["index"])
-        if 0 <= index < len(book_end_masks):
-            append_obstacle("right_book_end", index, book_end_masks[index])
+    if roi is not None and np.any(right_boundary):
+        append_obstacle("roi_right_boundary", -2, right_boundary)
 
     obstacles.sort(
         key=lambda item: (
@@ -1438,6 +1590,7 @@ def extract_space_candidates_by_obstacle_pairs(
     obstacles: list[dict[str, Any]],
     blocked_book_spine_indices: set[int] | None = None,
     held_book_occlusion_mask: np.ndarray | None = None,
+    held_book_occlusion_policy: str = DEFAULT_HELD_BOOK_OCCLUSION_POLICY,
 ) -> tuple[
     list[dict[str, Any]],
     list[dict[str, Any]],
@@ -1445,7 +1598,21 @@ def extract_space_candidates_by_obstacle_pairs(
     list[dict[str, Any]],
     dict[str, np.ndarray],
 ]:
-    """Split residual space using actual per-row boundaries of adjacent masks."""
+    """Split residual space using actual per-row boundaries of adjacent masks.
+
+    ``all_pairs`` reproduces policy A.  ``adjacent_pairs`` is policy B and
+    applies the 45 px held-book band only when either obstacle in this exact
+    pair is a detected held-book spine.  The residual excludes spine masks;
+    book-end masks are used only to determine the virtual ROI boundaries.
+    """
+    if held_book_occlusion_policy not in {
+        HELD_BOOK_OCCLUSION_POLICY_ALL_PAIRS,
+        HELD_BOOK_OCCLUSION_POLICY_ADJACENT_PAIRS,
+    }:
+        raise ValueError(
+            "unsupported held-book occlusion policy: "
+            f"{held_book_occlusion_policy!r}"
+        )
     final_labels = np.zeros(residual.shape, dtype=np.int32)
     empty_debug = {
         "pair_space_before_occlusion": np.zeros(residual.shape, dtype=bool),
@@ -1596,8 +1763,20 @@ def extract_space_candidates_by_obstacle_pairs(
             and int(obstacle["instance_index"]) in blocked_spine_indices
         ]
         pair_space_before_occlusion = rowwise_gap_mask & residual
-        pair_space_mask = pair_space_before_occlusion & ~occlusion_mask
-        if blocked_sides:
+        occlusion_applied = bool(
+            np.any(occlusion_mask)
+            and (
+                held_book_occlusion_policy
+                == HELD_BOOK_OCCLUSION_POLICY_ALL_PAIRS
+                or bool(blocked_sides)
+            )
+        )
+        pair_space_mask = (
+            pair_space_before_occlusion & ~occlusion_mask
+            if occlusion_applied
+            else pair_space_before_occlusion.copy()
+        )
+        if occlusion_applied:
             held_pair_before_union |= pair_space_before_occlusion
             held_pair_after_union |= pair_space_mask
         before_occlusion_area = int(
@@ -1680,6 +1859,20 @@ def extract_space_candidates_by_obstacle_pairs(
                 HELD_BOOK_LEFT_OCCLUSION_WIDTH_PX
             ),
             "held_book_occlusion_side_in_image": "left",
+            "held_book_occlusion_policy": held_book_occlusion_policy,
+            "held_book_occlusion_applied": occlusion_applied,
+            "held_book_occlusion_application_reason": (
+                "policy_A_all_pairs"
+                if occlusion_applied
+                and held_book_occlusion_policy
+                == HELD_BOOK_OCCLUSION_POLICY_ALL_PAIRS
+                else "policy_B_adjacent_held_book_pair"
+                if occlusion_applied
+                else "policy_B_non_adjacent_pair"
+                if held_book_occlusion_policy
+                == HELD_BOOK_OCCLUSION_POLICY_ADJACENT_PAIRS
+                else "no_held_book_occlusion_pixels"
+            ),
             "narrow_space_filter_enabled": narrow_space_filter_enabled,
             "minimum_storage_space_width_px": MIN_STORAGE_SPACE_WIDTH_PX,
             "minimum_storage_space_width_metric": (
@@ -2269,8 +2462,9 @@ def recognize_storage_space(
     end_instances: InstanceSet,
     *,
     blocked_book_spine_indices: set[int] | None = None,
+    held_book_occlusion_policy: str = DEFAULT_HELD_BOOK_OCCLUSION_POLICY,
 ) -> StorageRecognitionResult:
-    """Run the completed storage recognition flow without changing its policy."""
+    """Run storage recognition with an explicit held-book band policy."""
     timings_ms: dict[str, float] = {}
     started = time.perf_counter()
     left, right, selection = select_book_end_pair(
@@ -2283,6 +2477,7 @@ def recognize_storage_space(
     started = time.perf_counter()
     roi, roi_error, roi_determination = create_roi(
         spine_instances.masks,
+        end_instances.masks,
         left,
         right,
         rgb.shape[:2],
@@ -2317,10 +2512,8 @@ def recognize_storage_space(
     started = time.perf_counter()
     obstacles, obstacle_order = build_obstacle_sequence(
         spine_instances.masks,
-        end_instances.masks,
         roi_determination.get("vertical_roi_spine_indices", []),
-        left,
-        right,
+        roi,
     )
     timings_ms["obstacle_sequence_ms"] = (
         time.perf_counter() - started
@@ -2339,6 +2532,7 @@ def recognize_storage_space(
             obstacles,
             blocked_book_spine_indices=blocked_book_spine_indices,
             held_book_occlusion_mask=held_book_occlusion_mask,
+            held_book_occlusion_policy=held_book_occlusion_policy,
         )
     )
     timings_ms["space_candidate_generation_ms"] = (
@@ -2362,6 +2556,14 @@ def recognize_storage_space(
         final_labels == selected_space_id
         if selected_space_id is not None
         else np.zeros(final_labels.shape, dtype=bool)
+    )
+    held_book_occlusion_metadata = dict(held_book_occlusion_metadata)
+    held_book_occlusion_metadata.update(
+        {
+            "application_policy": held_book_occlusion_policy,
+            "policy_A": HELD_BOOK_OCCLUSION_POLICY_ALL_PAIRS,
+            "policy_B": HELD_BOOK_OCCLUSION_POLICY_ADJACENT_PAIRS,
+        }
     )
     return StorageRecognitionResult(
         left_book_end=left,

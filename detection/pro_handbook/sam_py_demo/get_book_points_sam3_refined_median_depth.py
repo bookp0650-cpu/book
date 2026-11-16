@@ -326,6 +326,7 @@ def _depth_and_pca(
     intr,
     depth_scale,
     depth_merge_tolerance_raw,
+    target_height_m=0.075,
 ):
     flatten = mode in {"median_flatten_only", "refine_and_median_flatten"}
     if flatten:
@@ -448,7 +449,11 @@ def _depth_and_pca(
     # selected directly at 75 mm from the robust book bottom along pc1.
     old_target_info = find_target_point(points_for_pca)
     old_target = old_target_info.get("target_m")
-    target_info = find_target_point_longitudinal(points_for_pca, pc1)
+    target_info = find_target_point_longitudinal(
+        points_for_pca,
+        pc1,
+        target_height_m=target_height_m,
+    )
     target = target_info.get("target_m")
     if target is None:
         raise RuntimeError(f"target point estimation failed: {target_info}")
@@ -524,6 +529,7 @@ def run_capture_and_pca_offline_sam3_refined_median_depth(
     depth_scale=None,
     depth_merge_tolerance_raw=30,
     selected_mask_override=None,
+    target_height_m=0.075, 
 ):
     """Run one comparison mode on an existing RGB-D directory."""
     if mode not in MODES:
@@ -684,6 +690,7 @@ def run_capture_and_pca_offline_sam3_refined_median_depth(
         intr=intr,
         depth_scale=float(depth_scale),
         depth_merge_tolerance_raw=depth_merge_tolerance_raw,
+        target_height_m=target_height_m, 
     )
     ocr_result = json.loads((shot_dir / "ocr_result.json").read_text(encoding="utf-8"))
     selected_ocr = (ocr_info.get("selected_ocr_polygon") or {}).get("text")

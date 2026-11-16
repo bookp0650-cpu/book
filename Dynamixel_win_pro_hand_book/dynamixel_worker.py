@@ -69,6 +69,7 @@ SP_LIN_TASK = {
     "completed": False,
     "failed": False,
     "error": None,
+    "result": None,
 }
 # 安全確認が終わるまでバックグラウンド駆動を禁止
 ENABLE_SP_LIN_BACKGROUND = True
@@ -233,7 +234,7 @@ def _is_restartable_communication_error(
 
 
 def _run_sp_lin_background(dxl, timeout_sec: float) -> None:
-    """SP_LIN収縮とPWM監視をバックグラウンドで実行する。"""
+    """1011方式のSP_LIN絶対位置収縮をバックグラウンドで実行する。"""
 
     try:
         StorageHandBook._check_sp_lin_abort()
@@ -243,9 +244,12 @@ def _run_sp_lin_background(dxl, timeout_sec: float) -> None:
             timeout_sec=timeout_sec,
         )
 
-        if result is not True:
+        if (
+            not isinstance(result, dict)
+            or result.get("retraction_confirmed") is not True
+        ):
             raise RuntimeError(
-                f"Unexpected SP_LIN result: {result!r}"
+                f"SP_LIN retraction not confirmed: {result!r}"
             )
 
         with SP_LIN_TASK_LOCK:
@@ -256,8 +260,10 @@ def _run_sp_lin_background(dxl, timeout_sec: float) -> None:
             if not SP_LIN_TASK["failed"] and not SP_LIN_ABORT_EVENT.is_set():
                 SP_LIN_TASK["completed"] = True
                 SP_LIN_TASK["error"] = None
+                SP_LIN_TASK["result"] = result
             else:
                 SP_LIN_TASK["completed"] = False
+                SP_LIN_TASK["result"] = None
 
     except Exception as exc:
         with SP_LIN_TASK_LOCK:
@@ -267,6 +273,7 @@ def _run_sp_lin_background(dxl, timeout_sec: float) -> None:
             SP_LIN_TASK["error"] = (
                 f"{type(exc).__name__}: {exc}"
             )
+            SP_LIN_TASK["result"] = None
 
         print(
             f"[SP_LIN BACKGROUND ERROR] {exc!r}",
@@ -397,6 +404,7 @@ def main() -> None:
                 SP_LIN_TASK["failed"] = True
                 SP_LIN_TASK["completed"] = False
                 SP_LIN_TASK["error"] = "Emergency stop requested"
+                SP_LIN_TASK["result"] = None
             try:
                 with DXL_IO_LOCK:
                     dxl.disable_torque(StorageHandBook.SP_LIN_ID)
@@ -615,6 +623,7 @@ def main() -> None:
                         "completed": False,
                         "failed": False,
                         "error": None,
+                        "result": None,
                     })
 
                     try:
@@ -634,6 +643,7 @@ def main() -> None:
                         SP_LIN_TASK["completed"] = False
                         SP_LIN_TASK["failed"] = True
                         SP_LIN_TASK["error"] = str(exc)
+                        SP_LIN_TASK["result"] = None
                         raise
 
                 data = {"started": True}
@@ -757,6 +767,7 @@ def main() -> None:
                             "Communication failure during SP_LIN operation: "
                             + error_text
                         )
+                        SP_LIN_TASK["result"] = None
 
                 if sp_lin_protected:
                     print(

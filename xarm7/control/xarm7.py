@@ -21,7 +21,7 @@ class MoveTCPClient:
         goal = MoveTCP.Goal()
         goal.dx = float(dx)
         return self._client.send_goal_async(goal)
-    
+
 
 PKG_DIR = Path(__file__).resolve().parent
 
@@ -194,7 +194,7 @@ SECOND_POSE_DX = 177.5
 #SECOND_POSE_DX = 227.5
 INSERT_DX = 90.0
 INSERT_DZ = 70.0
-RETRIEVAL_DX = SECOND_POSE_DX + INSERT_DX 
+RETRIEVAL_DX = SECOND_POSE_DX + INSERT_DX
 PASS_POLL_DY = 500.0
 PASS_POLL_DX = -60.0
 SECOND_POSE_OFFSETT = 72
@@ -663,40 +663,52 @@ class XArm7:
         velocity: float = TCP_VEL_1,
         acceleration: float = TCP_ACC_1,
         pos_tol_mm: float = 1.0,
+        diagnostic_callback=None,
     ):
         p_robot_mm = np.asarray(p_robot_mm, dtype=np.float64).reshape(3)
         y = p_robot_mm[1]
-        right = 1
-        left = -1
-        x_offset_mm = -8
+        x_offset_mm = -15
+
+        calib_y_offset_mm = 0
+        calib_x_offset_mm = 0
+        calib_rotate_y_offset = 0.0
+        #
+        # if side == "right":
+        #     calib_trans_y_offset = 2e-5 * y**2 + 0.0307 * y + 7.9037
+        #     calib_x_offset_mm = 1e-4 * y**2 + 0.0999 * y + 26.224
+        #     if -330 <= y :
+        #         du = -2.3984 * d_roll_rad - 0.9173
+        #         calib_rotate_y_offset = du / np.cos(d_roll_rad)
+        #     calib_y_offset_mm = calib_trans_y_offset + calib_rotate_y_offset
 
         if side == "right":
-            roll_micro_calib_mm = 1.5 * max(0.7, abs(d_roll_rad) / np.deg2rad(60))
-            roll_calib_right = -2.6618 * d_roll_rad**2 - 1.3218 * d_roll_rad + 2.5725 - roll_micro_calib_mm #-2.6618 * d_roll_rad**2 + 8.2786 * d_roll_rad + 3.7139 - roll_micro_calib_mm
-            target_position_calib_right = 0
-            calib_rad_roll = 0.0016*d_roll_rad**2 + 0.0036*d_roll_rad - 0.0294  #先こっちやる
-            calib_rad_y = 0 #-9e-8 *y**2 - 0.0001 *y - 0.0367 #先こっちやる
+            calib_trans_y_offset = 0.0056*y + 0.4879
+            calib_x_offset_mm = 7e-5*y**2 + 0.0691*y + 18.852
+
+            # -300 ～ -200 mm の範囲だけ追加補正
+            if -300 <= y <= -200:
+                correction = -1.5 * (1 - ((y + 250) / 50)**2)
+                calib_trans_y_offset += correction
+
+            du = 4.1523 * d_roll_rad + 0.3206
+            calib_rotate_y_offset = du / np.cos(d_roll_rad)
+            calib_y_offset_mm = calib_trans_y_offset + calib_rotate_y_offset
 
 
-            x_offset_mm *= right
-            u_offset_mm = roll_calib_right + target_position_calib_right 
-            
-            calib_rad = calib_rad_roll + calib_rad_y
-            y_offset_mm = u_offset_mm/np.cos(d_roll_rad)
-            
         elif side == "left":
-            x_offset_mm *= left
-            y_offset_mm = 0
+            pass
         else:
             raise ValueError("side must be 'right' or 'left'")
 
         curr = self.get_tcp_pose(is_radian=True)
 
+
+
         target_pose = [
-            float(p_robot_mm[0] + x_offset_mm),
-            float(p_robot_mm[1] + y_offset_mm - 2),
+            float(p_robot_mm[0] + x_offset_mm + calib_x_offset_mm),
+            float(p_robot_mm[1] + calib_y_offset_mm ),#+ 1.5),
             float(p_robot_mm[2]),
-            float(curr[3] + d_roll_rad + calib_rad ),
+            float(curr[3] + d_roll_rad ),
             float(curr[4]),
             float(curr[5]),
         ]
@@ -753,6 +765,56 @@ class XArm7:
             print(f"[WARN] target error is larger than tolerance: {err_norm:.2f} mm")
 
         print("=====================================\n")
+
+        if diagnostic_callback is not None:
+            orientation_error_rad = np.arctan2(
+                np.sin(
+                    np.asarray(target_pose[3:], dtype=np.float64)
+                    - np.asarray(after[3:], dtype=np.float64)
+                ),
+                np.cos(
+                    np.asarray(target_pose[3:], dtype=np.float64)
+                    - np.asarray(after[3:], dtype=np.float64)
+                ),
+            )
+            try:
+                diagnostic_callback(
+                    {
+                        "final_grasp_target_pose": list(target_pose),
+                        "commanded_tcp_pose": list(target_pose),
+                        "actual_tcp_pose_after_motion": [
+                            float(value) for value in after
+                        ],
+                        "command_minus_actual": {
+                            "position_mm": err_xyz.tolist(),
+                            "position_norm_mm": err_norm,
+                            "orientation_rad": orientation_error_rad.tolist(),
+                            "orientation_deg": np.degrees(
+                                orientation_error_rad
+                            ).tolist(),
+                        },
+                        "approach_pose_before_motion": [
+                            float(value) for value in curr
+                        ],
+                        "approach_offsets_mm": {
+                            "fixed_x": float(x_offset_mm),
+                            "right_translation_x": float(calib_x_offset_mm),
+                            "right_translation_y_plus_roll": float(
+                                calib_y_offset_mm
+                            ),
+                            "right_roll_y_component": float(
+                                calib_rotate_y_offset
+                            ),
+                        },
+                        "approach_side": side,
+                        "approach_sdk_return": ret,
+                    }
+                )
+            except Exception as exc:
+                print(
+                    "[ROC POSITION DIAGNOSTICS] post-motion logging failed: "
+                    f"{exc}"
+                )
 
         return ret
 
@@ -817,9 +879,14 @@ class XArm7:
         retry_move_acceleration: float = 80.0,
         log_dir=None, 
         roll_deg=None,
+        condition=None,
     ):
         """
         左右の書架への挿入中にJ1電流を監視する。
+
+        condition:
+            実験条件のdict（冊数・圧・ずらし量など）。
+            時系列CSVの先頭と j1_current_summary_v2.csv に記録する。
 
         電流閾値を検知した場合:
             1. 挿入動作を停止
@@ -877,6 +944,9 @@ class XArm7:
         import time
 
         arm = self.arm
+
+        # 実験条件（列の順番を固定するため、キーの順で記録する）
+        cond = dict(condition) if condition else {}
         
         # 電流ログ用リスト
         current_log = []   
@@ -906,6 +976,8 @@ class XArm7:
                     result_reason,
                     max_j1_current_abs,
                 ])
+                writer.writerow(["j1_threshold"] + list(cond.keys()))
+                writer.writerow([j1_threshold] + list(cond.values()))
                 writer.writerow([])
                 writer.writerow(["elapsed_sec", "j1_current_raw", "j1_current_abs"])
                 for row in current_log:
@@ -941,6 +1013,31 @@ class XArm7:
                 ])
 
             print(f"[SUMMARY LOG] appended: {summary_path}")
+
+            # ==================================================
+            # 条件つきサマリーCSV（v2）へ追記
+            # 既存の j1_current_summary.csv は列を変えずにそのまま残す
+            # ==================================================
+            summary_v2_path = _Path(
+                "/home/book/pro_book_SAM3/pro_hand_book_python/captures/j1_current_summary_v2.csv"
+            )
+            v2_exists = summary_v2_path.exists()
+            with summary_v2_path.open("a", newline="", encoding="utf-8") as f:
+                writer = csv.writer(f)
+                if not v2_exists:
+                    writer.writerow(
+                        ["timestamp", "roll_deg", "result",
+                         "max_j1_current_abs", "j1_threshold"]
+                        + list(cond.keys())
+                        + ["detail_csv_path"]
+                    )
+                writer.writerow(
+                    [ts, roll_deg, result_reason,
+                     max_j1_current_abs, j1_threshold]
+                    + list(cond.values())
+                    + [str(csv_path)]
+                )
+            print(f"[SUMMARY LOG v2] appended: {summary_v2_path}")
             
             return csv_path
 
@@ -2307,6 +2404,23 @@ class XArm7:
         pos_relative = [0.0, 0.0, PLACE_BOOK_DZ, 0.0, 0.0, 0.0]
         next_pose = [a + b for a, b in zip(curr_pose, pos_relative)]
 
+        return self._moveL(next_pose, velocity, acceleration, asynchronous)
+
+    def moveL_to_post_storage(self,
+                        velocity: float = TCP_VEL_1,
+                        acceleration: float = TCP_ACC_1,
+                        asynchronous: bool = False):
+        """0911 storage retreat: -290 mm X and +5 mm Z, preserving RPY."""
+        curr_pose = self._get_tcp_pose(is_radian=True)
+        pos_relative = [
+            -STORAGE_INSERT,
+            0.0,
+            -PLACE_BOOK_DZ,
+            0.0,
+            0.0,
+            0.0,
+        ]
+        next_pose = [a + b for a, b in zip(curr_pose, pos_relative)]
         return self._moveL(next_pose, velocity, acceleration, asynchronous)
 
     

@@ -7,7 +7,7 @@ id:
 
 pos:
   gripper:
-    close: 3284
+    close: 3427
     range: 8190 # 4095*2, open: close + range
     release: 2800
     theta_zero: 0.252680 # radian
@@ -16,20 +16,20 @@ pos:
     step_to_rad: 0.00153398
     gear_ratio: 20
     calib_width_a: 0.9284 #0.9685 #0.9343
-    calib_width_b: -8.2664   #-0.3384 #-6.1
+    calib_width_b: -8.7664   #-0.3384 #-6.1
 
   spacer_rot:
-    zero: 2062
+    zero: 408
     range: 8190 # 90 deg # TODO
     backlash: 800 # step
     rad_to_step: 651.8986
     step_to_rad: 0.00153398
-    gear_ratio: 20
+    gear_ratio: 23
 
   spacer_lin:
     back: 4003
     keep: 77803
-    range: 150000
+    range: 158000
 
 thresh:
   vel: 20

@@ -1,74 +1,83 @@
 #!/usr/bin/env python3
+import socket
+import time
 import rclpy
 from rclpy.node import Node
 from geometry_msgs.msg import Twist
-import socket
-import time
-
-AMR_IP = "172.20.10.2"
-TCP_PORT = 5065
-RETRY_INTERVAL = 1.0
 
 
-class CmdVelTcpSender(Node):
-
+class TcpSender(Node):
     def __init__(self):
-        super().__init__('cmd_vel_tcp_sender')
+        super().__init__('cmd_vel_sender')
+        self.declare_parameter('target_ip', '192.168.0.200')
+        self.declare_parameter('tcp_port', 5065)
+        self.declare_parameter('retry_interval', 1.0)
+        self.declare_parameter('topic_name', '/cmd_vel')
+        self.declare_parameter('decimal_places', 3)
+        self.target_ip = str(self.get_parameter('target_ip').value)
+        self.tcp_port = int(self.get_parameter('tcp_port').value)
+        self.retry_interval = float(self.get_parameter('retry_interval').value)
+        self.topic_name = str(self.get_parameter('topic_name').value)
+        self.decimal_places = int(self.get_parameter('decimal_places').value)
+        self.sock = None
+        self.connect()
+        if self.sock is not None:
+            self.sub = self.create_subscription(Twist, self.topic_name, self.callback, 10)
 
-        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-
-        self.get_logger().info(
-            f"Waiting for AMR TCP receiver {AMR_IP}:{TCP_PORT} ..."
-        )
-
-        # receiver が立つまで待つ
+    def connect(self):
+        # 接続待機中はログを表示しない。失敗したソケットは毎回閉じる。
         while rclpy.ok():
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.settimeout(2.0)
             try:
-                self.sock.connect((AMR_IP, TCP_PORT))
-                break
-            except (ConnectionRefusedError, OSError):
-                self.get_logger().warn(
-                    "AMR not ready yet, retrying..."
+                sock.connect((self.target_ip, self.tcp_port))
+                sock.settimeout(None)
+                self.sock = sock
+                self.get_logger().info(
+                    f'[TCP ⑦ cmd_vel] CONNECTED -> {self.target_ip}:{self.tcp_port}'
                 )
-                time.sleep(RETRY_INTERVAL)
+                return
+            except OSError:
+                sock.close()
+                time.sleep(self.retry_interval)
 
-        self.get_logger().info(
-            f"Connected to AMR {AMR_IP}:{TCP_PORT}"
-        )
-
-        # cmd_vel subscriber
-        self.sub = self.create_subscription(
-            Twist,
-            '/cmd_vel',
-            self.cb_cmd_vel,
-            10
-        )
-
-    def cb_cmd_vel(self, msg: Twist):
-
-        # 差動ロボットなので vx と wz のみ
-        vx = msg.linear.x
-        wz = msg.angular.z
-
-        data = f"{vx:.3f},{wz:.3f}\n"
-
+    def callback(self, msg):
+        if self.sock is None:
+            return
+        n = self.decimal_places
+        payload = (f"{msg.linear.x:.{n}f},{msg.angular.z:.{n}f}\n").encode("utf-8")
         try:
-            self.sock.sendall(data.encode('utf-8'))
-        except BrokenPipeError:
-            self.get_logger().error("TCP connection lost")
+            self.sock.sendall(payload)
+        except OSError as e:
+            self.get_logger().error(f'[TCP ⑦ cmd_vel] DISCONNECTED: {e}')
+            self.close()
+            # 安全のため切断後の自動再接続や指令再送は行わない。
+
+    def close(self):
+        if self.sock is not None:
+            try:
+                self.sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            self.sock.close()
+            self.sock = None
 
 
 def main():
     rclpy.init()
-    node = CmdVelTcpSender()
-
+    node = None
     try:
-        rclpy.spin(node)
-    except KeyboardInterrupt:
+        node = TcpSender()
+        if rclpy.ok():
+            rclpy.spin(node)
+    except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
         pass
-
-    node.destroy_node()
-    rclpy.shutdown()
+    finally:
+        if node is not None:
+            node.close()
+            node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':

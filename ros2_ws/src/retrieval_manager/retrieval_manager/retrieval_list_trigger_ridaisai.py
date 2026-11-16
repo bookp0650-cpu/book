@@ -57,7 +57,7 @@ class RetrievalListTriggerNode(Node):
         )
         self.declare_parameter(
             "initial_wait_sec",
-            2.0,
+            0.2,
         )
         # 待機状態の繰り返しログは30秒間隔（ROSパラメータで調整可能）
         self.declare_parameter(

@@ -93,20 +93,15 @@ def _run_downstream(
     artificial: np.ndarray, args: argparse.Namespace,
 ) -> tuple[dict[str, Any], Path]:
     if task == "retrieval":
-        if not args.query:
-            raise ValueError("retrieval --run-downstream requires --query")
         required_rgb = directory / "after_init_rgb.png"
         required_depth = directory / "after_init_depth.npy"
         if rgb_path.resolve() != required_rgb.resolve():
             _copy_exclusive(rgb_path, required_rgb)
         if depth_path.resolve() != required_depth.resolve():
             _copy_exclusive(depth_path, required_depth)
-        from detection.pro_handbook.sam_py_demo.get_book_points_sam3_refined_sam2_width import (
-            run_capture_and_pca_offline_sam3_refined_sam2_width,
-        )
-        result = run_capture_and_pca_offline_sam3_refined_sam2_width(
-            args.query, directory, sam_device=args.sam_device,
-            selected_mask_override=artificial,
+        from Retrieval_integration_ROC import run_selected_mask_depth_and_pca_roc
+        result = run_selected_mask_depth_and_pca_roc(
+            directory, artificial,
         )
         return result, directory / "offline_recognition_result.json"
 
@@ -217,9 +212,12 @@ def build_parser(task: str) -> argparse.ArgumentParser:
     trial.add_argument("--severity-config", type=Path)
     trial.add_argument("--max-attempts", type=int, default=5000)
     trial.add_argument("--run-downstream", action="store_true",
-                       help="run current saved-RGB-D recognition and downstream geometry (may start SAM3/OCR)")
+                       help="run saved-RGB-D downstream geometry; retrieval uses the artificial mask directly")
     trial.add_argument("--sam-device", default="gpu")
-    trial.add_argument("--query", help="retrieval target title")
+    trial.add_argument(
+        "--query",
+        help="legacy compatibility option; ignored by retrieval ROC downstream",
+    )
     trial.add_argument("--camera-params", type=Path, help="storage camera parameter JSON")
     commands.add_parser("analyze", help="build ROC outputs from trials.csv")
     commands.add_parser("layout", help="create required empty directories")
@@ -236,13 +234,19 @@ def build_parser(task: str) -> argparse.ArgumentParser:
         gt_source.add_argument("--gt-mask", type=Path)
         gt_source.add_argument("--gt-points", type=Path)
     live = commands.add_parser(
-        "live", help="start the existing hardware entry point with one ROC trial"
+        "live", help="start the isolated ROC hardware entry point"
     )
     live_select = live.add_mutually_exclusive_group(required=True)
     live_select.add_argument("--trial-id", type=int)
     live_select.add_argument("--resume", action="store_true")
     live.add_argument("--severity-config", type=Path)
     live.add_argument("--max-attempts", type=int, default=5000)
+    if task == "retrieval":
+        live.add_argument(
+            "--continuous",
+            action="store_true",
+            help="repeat incomplete retrieval trials until stopped or complete",
+        )
     live.add_argument(
         "--confirm-hardware", action="store_true", required=True,
         help="required acknowledgement that this command initializes and moves hardware",
@@ -272,13 +276,27 @@ def main_for(task: str, argv: list[str] | None = None) -> int:
         print(json.dumps(summary, ensure_ascii=False, indent=2))
         return 0
     if args.command == "live":
+        if task == "retrieval" and args.continuous:
+            if not args.resume:
+                raise ValueError("--continuous requires --resume")
+            if not args.confirm_hardware:
+                raise RuntimeError("--confirm-hardware is required")
+            from detection.pro_handbook.thesis.roc_retrieval_continuous import (
+                run_continuous_retrieval,
+            )
+
+            return run_continuous_retrieval(
+                resume=True,
+                max_attempts=args.max_attempts,
+                severity_config=args.severity_config,
+            )
         row = roc.resolve_trial(task, args.trial_id, resume=args.resume)
         if not args.confirm_hardware:
             raise RuntimeError("--confirm-hardware is required")
         entrypoint = (
-            roc.PROJECT_ROOT / "Retrieval_integration_SAM3.py"
+            roc.PROJECT_ROOT / "Retrieval_integration_ROC.py"
             if task == "retrieval"
-            else roc.PROJECT_ROOT / "Storage_by_Detection0911.py"
+            else roc.PROJECT_ROOT / "Storage_integration_ROC.py"
         )
         environment = os.environ.copy()
         environment.update({
@@ -295,7 +313,7 @@ def main_for(task: str, argv: list[str] | None = None) -> int:
             f"[ROC LIVE] trial={row['trial_id']} task={task} "
             f"book={row['book_id']} condition={row['storage_condition']}"
         )
-        print(f"[ROC LIVE] exec existing entry point: {entrypoint}")
+        print(f"[ROC LIVE] exec ROC entry point: {entrypoint}")
         os.execve(sys.executable, [sys.executable, str(entrypoint)], environment)
         raise AssertionError("os.execve unexpectedly returned")
     return run_trial(task, args)

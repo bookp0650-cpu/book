@@ -808,7 +808,10 @@ class DynamixelWorkerClient:
                 f"Invalid SP_LIN task status: {result!r}"
             )
 
-        for key in ("running", "completed", "failed", "error", "thread_alive"):
+        for key in (
+            "running", "completed", "failed", "error", "result",
+            "thread_alive",
+        ):
             if key not in result:
                 raise DynamixelWorkerError(
                     f"Missing SP_LIN task status field: {key}"
@@ -820,7 +823,7 @@ class DynamixelWorkerClient:
         self,
         asynchronous: bool = False,
         timeout_sec: float | None = None,
-    ) -> "DynamixelWorkerClient":
+    ) -> dict[str, Any]:
 
         wait_timeout_sec = 15.0 if timeout_sec is None else float(timeout_sec)
         if not math.isfinite(wait_timeout_sec) or wait_timeout_sec <= 0.0:
@@ -836,7 +839,7 @@ class DynamixelWorkerClient:
         if timeout_sec is not None:
             request["timeout_sec"] = wait_timeout_sec
 
-        self._call_with_restart(
+        result = self._call_with_restart(
             request,
             timeout_sec=(
                 8.0 if asynchronous
@@ -844,7 +847,21 @@ class DynamixelWorkerClient:
             ),
         )
 
-        return self
+        if asynchronous:
+            return {
+                "command_sent": bool(result is True),
+                "retraction_confirmed": False,
+                "reason": "asynchronous_retraction_not_confirmed",
+            }
+        if not isinstance(result, dict):
+            raise DynamixelWorkerError(
+                f"Invalid SP_LIN retraction result: {result!r}"
+            )
+        if "retraction_confirmed" not in result or "reason" not in result:
+            raise DynamixelWorkerError(
+                f"Incomplete SP_LIN retraction result: {result!r}"
+            )
+        return result
 
     def contract_sp_lin_pwm_home(
         self,

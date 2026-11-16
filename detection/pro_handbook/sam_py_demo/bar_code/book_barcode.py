@@ -273,6 +273,7 @@ def decoded_to_dict_safe(d) -> dict:
 
 BarcodeStatus = Literal[
     "success",
+    "skipped",
     "wrong_barcode",
     "no_barcode",
     "error",
@@ -291,6 +292,7 @@ def book_barcode_sequence(
     arm: XArm7,
     lift_height_mm: float,
     stage_callback=None,
+    skip_barcode: bool = False,
 ) -> tuple[BarcodeStatus, ContainerSide]:
     """
     左面のバーコードを撮影する。
@@ -303,6 +305,9 @@ def book_barcode_sequence(
     tuple[BarcodeStatus, ContainerSide]
 
     barcode_status:
+        "skipped"
+            撮影・認識を省略し、左面撮影姿勢まで移動した
+
         "success"
             指定バーコードと一致
 
@@ -708,6 +713,49 @@ def book_barcode_sequence(
         return []
 
     try:
+
+        # ==================================
+        # バーコード認識スキップモード
+        # 左側撮影姿勢への移動は必ず実行する。
+        # ==================================
+        if skip_barcode:
+            set_stage("BOOK_BARCODE_START")
+            print("[book barcode] skip recognition; move to left barcode pose")
+
+            (
+                switch_velocity,
+                switch_acceleration,
+                movel_velocity,
+                movel_acceleration,
+            ) = get_barcode_motion_params(lift_height_mm)
+
+            arm.switch_gripper_pose(
+                BOOK_BARCODE_1,
+                velocity=switch_velocity,
+                acceleration=switch_acceleration,
+            )
+
+            arm.moveL_relative(
+                [-80.0, 610.0, 55.0, 0.0, 0.0, 0.0],
+                velocity=movel_velocity,
+                acceleration=movel_acceleration,
+            )
+
+            set_stage("BOOK_BARCODE_SKIPPED")
+            payload = {
+                "timestamp": ts,
+                "barcode_number_input": str(barcode_number_input).strip(),
+                "final_barcode_status": "skipped",
+                "container_side": "left",
+                "barcode_identification": False,
+                "side_results": {},
+                "skip_barcode": True,
+            }
+            log_path.write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            return "skipped", "left"
 
         # ==================================
         # Depstechを先に起動
@@ -1409,6 +1457,8 @@ def main():
             barcode_number_input=barcode_number_input,
             shot_dir=shot_dir,
             arm=arm,
+            lift_height_mm=400.0,
+            skip_barcode=False,
         )
 
         barcode_status, container_side = result

@@ -59,6 +59,7 @@ def run_capture_and_pca_offline_sam3_refined_sam2_width(
     depth_merge_tolerance_raw=30,
     mask_width_mode=DEFAULT_MASK_PCA_WIDTH_MODE,
     selected_mask_override=None,
+    target_height_m=0.075,
 ):
     """Run current refine-only recognition, replacing only its returned width."""
     shot_dir = Path(shot_dir).expanduser().resolve()
@@ -71,6 +72,7 @@ def run_capture_and_pca_offline_sam3_refined_sam2_width(
         depth_scale=depth_scale,
         depth_merge_tolerance_raw=depth_merge_tolerance_raw,
         selected_mask_override=selected_mask_override,
+        target_height_m=target_height_m,
     )
 
     mask_path = shot_dir / "selected_mask_refined.png"
@@ -175,6 +177,7 @@ def run_capture_and_pca_sam3_refined_sam2_width(
     *,
     shot_dir=None,
     mask_width_mode=DEFAULT_MASK_PCA_WIDTH_MODE,
+    target_height_m=0.075, 
 ):
     """Live-compatible API; capture once, then run the offline width-only path."""
     if shot_dir is None:
@@ -199,6 +202,7 @@ def run_capture_and_pca_sam3_refined_sam2_width(
         depth_scale=depth_scale,
         mask_width_mode=mask_width_mode,
         selected_mask_override=selected_mask_override,
+        target_height_m=target_height_m, 
     )
     if roc_live.active("retrieval"):
         roc_live.set_retrieval_result_context(shot_dir)

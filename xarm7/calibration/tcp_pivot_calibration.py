@@ -36,7 +36,7 @@ CSV_PATH = SAVE_DIR / "tcp_pivot_samples.csv"
 RESULT_JSON_PATH = SAVE_DIR / "tcp_pivot_result.json"
 
 # 最低でも6姿勢以上，できれば10〜20姿勢
-MIN_SAMPLES = 6
+MIN_SAMPLES = 24
 
 # xArmのRPY順序
 # 既存コードで xyz を使っているなら xyz のままでOK
@@ -445,6 +445,16 @@ def solve_and_print(poses):
 # =========================================================
 
 def main():
+    # 保存済みCSVから再計算
+    if "--csv" in sys.argv:
+        poses = load_poses_from_csv(CSV_PATH)
+        print(f"CSVから {len(poses)} 姿勢を読み込みました")
+        solve_and_print(poses)
+        return
+
+    # 以下は元のコードのまま
+    config = load_config(CONFIG_PATH)
+    rclpy.init()
     config = load_config(CONFIG_PATH)
 
     rclpy.init()

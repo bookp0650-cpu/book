@@ -612,6 +612,7 @@ def main_sequence(
                         run_capture_and_pca_sam3_refined_sam2_width(
                             query=book_name,
                             sam_device="gpu",
+                            target_height_m=0.09,
                         )
                     )
 
@@ -774,11 +775,11 @@ def main_sequence(
                     gravity=False,
                 )
 
-                # input(
-                #     "位置ずれ測定後 Enter: 挿入 / "
-                #     "Ctrl+D: この本をスキップして撮影姿勢へ戻る / "
-                #     "Ctrl+C: 終了\n"
-                # )
+                input(
+                    "位置ずれ測定後 Enter: 挿入 / "
+                    "Ctrl+D: この本をスキップして撮影姿勢へ戻る / "
+                    "Ctrl+C: 終了\n"
+                )
 
 
                 # ================== 挿入・取り出し ==================
@@ -1241,8 +1242,6 @@ def main():
     print("撮影姿勢への移動完了後、自動で認識を開始します。")
     print("========================================")
 
-    input("Enter: 撮影姿勢へ移動して認識を開始 ")
-
     print("[CAPTURE START] moveJ_to_capture_right")
     ret = arm.moveJ_to_capture_right(
         asynchronous=False
@@ -1257,7 +1256,16 @@ def main():
             "撮影姿勢への移動に失敗しました: "
             f"ret={ret}"
         )
+    ret = arm.moveL_z_offset(-70.0, asynchronous=False)
+    if ret != 0:
+        raise RuntimeError(f"Z下降失敗: ret={ret}")
 
+    time.sleep(0.5)
+
+    capture_home_pose = np.asarray(
+        arm.get_tcp_pose(is_radian=True),
+        dtype=np.float64,
+    ).reshape(6).tolist()
     # MoveJ完了直後の実姿勢を取得する前に少し安定待ち
     time.sleep(0.5)
 
@@ -1332,6 +1340,7 @@ def main():
         "========================================"
     )
 
+    input("Enter: 撮影姿勢へ移動して認識を開始 ")
     # ==============================
     # メインループ
     # ==============================

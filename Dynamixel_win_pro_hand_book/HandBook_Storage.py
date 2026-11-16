@@ -54,7 +54,6 @@ SP_LIN_FRONT = SP_LIN_BACK - cfg.pos.spacer_lin.range
 # so 20000 step is approximately 30 mm; this is not a precision calibration.
 RIGHT_TILTED_SP_LIN_REDUCTION_STEPS = 0
 # PWMストッパー検知前の相対収縮量。短い右傾斜伸長(130000 step)にも余裕を残す。
-SP_LIN_RELATIVE_BACK_STEPS =  145000
 SP_LIN_RIGHT_TILTED_FRONT = (
     SP_LIN_FRONT + RIGHT_TILTED_SP_LIN_REDUCTION_STEPS
 )
@@ -475,7 +474,7 @@ def home_sp_lin_stop_test(
         )
 
         started = time.monotonic()
-        pwm_history = deque(maxlen=5)
+        pwm_history = deque(maxlen=10)
 
         while True:
             _check_sp_lin_abort()
@@ -491,8 +490,8 @@ def home_sp_lin_stop_test(
 
             pwm_history.append(abs(pwm))
 
-            if len(pwm_history) == 5:
-                pwm_avg = sum(pwm_history) / 5
+            if len(pwm_history) == 10:
+                pwm_avg = sum(pwm_history) / 10
 
                 # PWM平均の確認
                 if pwm_avg >= 740:
@@ -813,8 +812,8 @@ def contract_sp_lin_2(
     asynchronous: bool = False,
     timeout_sec: float = 15.0,
 ):
-    """現在位置から相対収縮し、その後PWMによるストッパー検知で終了する。"""
-    print(f"[SP_LIN BACK] start: relative=+{SP_LIN_RELATIVE_BACK_STEPS} steps")
+    """1011方式でSP_LIN_BACKへ収縮し、絶対位置到達を確認する。"""
+    print(f"[SP_LIN BACK] start: target={SP_LIN_BACK}")
 
     _check_sp_lin_abort()
     _dxl_retry(
@@ -825,39 +824,40 @@ def contract_sp_lin_2(
 
     time.sleep(0.1)
 
-    current_pos = _dxl_retry(
-        "read_position(contract_sp_lin_2_before)",
-        lambda: dxl.read_position(SP_LIN_ID),
-        dxl=dxl,
-    )
+    try:
+        current_pos = _dxl_retry(
+            "read_position(contract_sp_lin_2_before)",
+            lambda: dxl.read_position(SP_LIN_ID),
+            dxl=dxl,
+        )
 
-    # ここでの位置は固定の原点ではなく、毎サイクル測定した現在位置。
-    target_pos = int(current_pos) + SP_LIN_RELATIVE_BACK_STEPS
-    print(
-        f"[SP_LIN RELATIVE BACK] current={current_pos}, "
-        f"delta=+{SP_LIN_RELATIVE_BACK_STEPS}, target={target_pos}"
-    )
+        _log_sp_lin_position(
+            "back_before_command",
+            current_pos,
+            SP_LIN_BACK,
+            note="1011 absolute SP_LIN_BACK target",
+        )
 
-    _log_sp_lin_position(
-        "back_before_command",
-        current_pos,
-        target_pos,
-        note="relative target based on present position",
-    )
+        print(
+            f"[SP_LIN BACK] before command={current_pos}"
+        )
 
-    print(
-        f"[SP_LIN BACK] before command={current_pos}"
-    )
-
-    _check_sp_lin_abort()
-    _dxl_retry(
-        "write_position(contract_sp_lin_2)",
-        lambda: dxl.write_position(
+        _check_sp_lin_abort()
+        _dxl_retry(
+            "write_position(contract_sp_lin_2)",
+            lambda: dxl.write_position(
+                SP_LIN_ID,
+                SP_LIN_BACK,
+            ),
+            dxl=dxl,
+        )
+    except Exception:
+        _safe_disable_torque(
+            dxl,
             SP_LIN_ID,
-            target_pos,
-        ),
-        dxl=dxl,
-    )
+            label="disable_torque(contract_sp_lin_2_command_error)",
+        )
+        raise
 
     if asynchronous:
         print("[SP_LIN BACK] command sent asynchronously")
@@ -867,7 +867,7 @@ def contract_sp_lin_2(
         position = _wait_position(
             dxl,
             SP_LIN_ID,
-            target_pos,
+            SP_LIN_BACK,
             label="SP_LIN BACK",
             timeout_sec=timeout_sec,
             print_interval_sec=0.2,
@@ -876,32 +876,29 @@ def contract_sp_lin_2(
         _log_sp_lin_position(
             "back_reached_torque_on",
             position,
-            target_pos,
-            note="relative target reached",
+            SP_LIN_BACK,
+            note="1011 absolute SP_LIN_BACK target reached",
         )
 
         print(
             f"[SP_LIN BACK] done: current={position}"
         )
 
-        _check_sp_lin_abort()
-        print("[SP_LIN BACK] starting additional PWM detection")
-
-        result = home_sp_lin_stop_test(
+        _safe_disable_torque(
             dxl,
-            pwm_cap=885,
-            profile_velocity=500,
-            max_travel_steps=1000000,
-            timeout_sec=20.0,
+            SP_LIN_ID,
+            label="disable_torque(contract_sp_lin_2)",
         )
-
-        if result.get("reason") != "high_pwm_detected":
-            raise RuntimeError(
-                f"SP_LIN PWM detection failed: {result}"
-            )
-
-        print("[SP_LIN BACK] PWM stop confirmed:", result)
-        return True
+        position_error = abs(int(position) - int(SP_LIN_BACK))
+        return {
+            "reason": "absolute_sp_lin_back_reached",
+            "retraction_confirmed": True,
+            "target_position": int(SP_LIN_BACK),
+            "measured_position": int(position),
+            "position_error": int(position_error),
+            "position_tolerance": int(POSITION_THRESHOLD),
+            "completion_method": "1011_absolute_position",
+        }
 
     except Exception:
         _safe_disable_torque(

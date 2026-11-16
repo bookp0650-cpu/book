@@ -21,6 +21,40 @@ from Dynamixel_win_pro_hand_book.spacer_virtual_tcp import (
 from xarm7.control.xarm_monitor import assert_xarm_normal
 
 from storage.config import (
+    RIGHT_REACH_MICRO_CALIB_SCALE_MM,
+    RIGHT_REACH_MICRO_CALIB_MIN_FACTOR,
+    RIGHT_REACH_MICRO_CALIB_REFERENCE_DEG,
+    RIGHT_REACH_POSITION_CALIB_QUADRATIC,
+    RIGHT_REACH_POSITION_CALIB_LINEAR,
+    RIGHT_REACH_POSITION_CALIB_CONSTANT_MM,
+    RIGHT_REACH_POSITION_CALIB_BASE_OFFSET_MM,
+    RIGHT_REACH_ROLL_CALIB_QUADRATIC_RAD,
+    RIGHT_REACH_ROLL_CALIB_LINEAR_RAD,
+    RIGHT_REACH_ROLL_CALIB_CONSTANT_RAD,
+    TILTED_SPACER_INSERT_VELOCITY_MM_S,
+    TILTED_SPACER_INSERT_ACCELERATION_MM_S2,
+    SPACER_ROTATION_RESET_ADVANCE_SEC,
+    XARM_MOTION_DONE_TIMEOUT_SEC,
+    XARM_MOTION_IDLE_CONFIRM_SEC,
+    XARM_MOTION_POLL_INTERVAL_SEC,
+    LEFT_TILTED_PRE_INSERT_YAW_VELOCITY_MM_S,
+    LEFT_TILTED_PRE_INSERT_YAW_ACCELERATION_MM_S2,
+    TILTED_PRE_INSERT_ROLL_FACTOR,
+    STORAGE_INSERT_XYZ_TOLERANCE_MM,
+    STORAGE_INSERT_YAW_TOLERANCE_DEG,
+    INSERT_WITH_SPACER_MM,
+    RIGHT_TILTED_INSERT_Y_MM,
+    FINAL_BOOK_PUSH_MM,
+    STORAGE_RELEASE_LOWER_Z_MM,
+    LEFT_BOOK_TILTED_REACH_PITCH_DEG,
+    FINAL_BOOK_PUSH_VELOCITY_MM_S,
+    FINAL_BOOK_PUSH_ACCELERATION_MM_S2,
+    SPACER_RESET_OVERSHOOT_DEG,
+    SP_ROT_REVERSE_AFTER_INSERT_SEC,
+    MAX_SP_ROT_OVERSHOOT_DEG,
+    SP_ROT_ZERO_AFTER_LIN_START_SEC,
+    SP_LIN_BACK_START_TIMEOUT_SEC,
+    ONE_SHOT_SP_LIN_BACK_TIMEOUT_SEC,
     RIGHT_TILTED_SYNC_STEP_DEG,
     RIGHT_TILTED_SIMULTANEOUS_VELOCITY_MM_S,
     RIGHT_TILTED_SIMULTANEOUS_ACCELERATION_MM_S2,
@@ -598,25 +632,25 @@ def move_storage_0911_absolute_approach(
 
         # ===== 書架右側の既存補正式 =====
         roll_micro_calib_mm = (
-            1.5 * max(
-                0.7,
-                abs(d_roll_rad) / np.deg2rad(60)
+            RIGHT_REACH_MICRO_CALIB_SCALE_MM * max(
+                RIGHT_REACH_MICRO_CALIB_MIN_FACTOR,
+                abs(d_roll_rad) / np.deg2rad(RIGHT_REACH_MICRO_CALIB_REFERENCE_DEG)
             )
         )
 
         roll_calib_right = (
-            -2.6618 * d_roll_rad**2
-            - 1.3218 * d_roll_rad
-            + 2.5725
+            RIGHT_REACH_POSITION_CALIB_QUADRATIC * d_roll_rad**2
+            + RIGHT_REACH_POSITION_CALIB_LINEAR * d_roll_rad
+            + RIGHT_REACH_POSITION_CALIB_CONSTANT_MM
             - roll_micro_calib_mm
         )
 
         target_position_calib_right = 0.0
 
         calib_rad_roll = (
-            0.0016 * d_roll_rad**2
-            + 0.0036 * d_roll_rad
-            - 0.0294
+            RIGHT_REACH_ROLL_CALIB_QUADRATIC_RAD * d_roll_rad**2
+            + RIGHT_REACH_ROLL_CALIB_LINEAR_RAD * d_roll_rad
+            + RIGHT_REACH_ROLL_CALIB_CONSTANT_RAD
         )
 
         calib_rad_y = 0.0
@@ -624,7 +658,7 @@ def move_storage_0911_absolute_approach(
         u_offset_mm = (
             roll_calib_right
             + target_position_calib_right
-            - 2.0
+            + RIGHT_REACH_POSITION_CALIB_BASE_OFFSET_MM
         )
 
         calib_rad = calib_rad_roll + calib_rad_y
@@ -804,6 +838,44 @@ def move_storage_post_release(
         raise RuntimeError(f"post-storage motion failed: ret={ret}")
 
     return ret
+
+
+def require_sp_lin_retraction_confirmed(result: Any) -> dict[str, Any]:
+    """Fail closed unless 1011 absolute-position retraction is proven."""
+    if not isinstance(result, dict):
+        raise RuntimeError(
+            f"SP_LIN retraction returned no verifiable result: {result!r}"
+        )
+    if result.get("retraction_confirmed") is not True:
+        raise RuntimeError(
+            "SP_LIN retraction was not confirmed; final book push and release "
+            f"are prohibited: {result!r}"
+        )
+    if (
+        result.get("completion_method") != "1011_absolute_position"
+        or result.get("reason") != "absolute_sp_lin_back_reached"
+    ):
+        raise RuntimeError(
+            "SP_LIN retraction used an unverified completion method; final "
+            f"book push and release are prohibited: {result!r}"
+        )
+    try:
+        target = int(result["target_position"])
+        measured = int(result["measured_position"])
+        reported_error = int(result["position_error"])
+        tolerance = int(result["position_tolerance"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise RuntimeError(
+            "SP_LIN retraction position evidence is incomplete; final book "
+            f"push and release are prohibited: {result!r}"
+        ) from exc
+    actual_error = abs(measured - target)
+    if tolerance < 0 or reported_error != actual_error or actual_error > tolerance:
+        raise RuntimeError(
+            "SP_LIN retraction position evidence is inconsistent; final book "
+            f"push and release are prohibited: {result!r}"
+        )
+    return result
 
 
 def move_storage_0911_relative_x(
@@ -1136,3 +1208,522 @@ def _record_left_tilted_virtual_tcp_rotation(
         "[SPACER VIRTUAL TCP] LEFT-tilted diagnostic only; "
         f"tip error={tip_error.tolist()} mm"
     )
+
+
+# Storage-cycle fine-grained motion and hand handling; call from main.
+
+
+def wait_xarm_motion_done(xarm7: Any, timeout: float = XARM_MOTION_DONE_TIMEOUT_SEC) -> None:
+    start_time = time.monotonic()
+    moving_detected = False
+    while True:
+        result = xarm7.arm.get_is_moving()
+        if isinstance(result, bool):
+            moving = result
+        elif isinstance(result, (tuple, list)) and len(result) >= 2:
+            if int(result[0]) != 0:
+                raise RuntimeError(f"get_is_moving failed: {result}")
+            moving = bool(result[1])
+        else:
+            raise RuntimeError(
+                f"unexpected get_is_moving result: {result}"
+            )
+        if moving:
+            moving_detected = True
+        if moving_detected and not moving:
+            return
+        elapsed = time.monotonic() - start_time
+        if elapsed >= XARM_MOTION_IDLE_CONFIRM_SEC and not moving_detected and not moving:
+            return
+        if elapsed >= timeout:
+            raise RuntimeError(
+                f"xArm motion timeout: {elapsed:.1f} sec"
+            )
+        time.sleep(XARM_MOTION_POLL_INTERVAL_SEC)
+
+
+def restore_tilted_pre_insert_rpy(
+    *, xarm7: Any, classification: str, spacer_required: bool,
+    image_guide_angle_deg: float, pre_insert_original_pose: np.ndarray,
+    motion_records: list[dict[str, Any]], motion_log_path: Path,
+) -> float:
+    """Restore left/right tilted insertion Roll/Yaw, preserving XYZ and Pitch."""
+    # 実世界RIGHT傾斜はRoll維持、LEFT傾斜は基準Roll-abs(alpha)/2。
+    # XYZは固定し、Pitchは現在値を維持。Yawは既存の基準値へ復帰。
+    if spacer_required and classification in {
+        "triangular_left_tilted", "triangular_right_tilted"
+    }:
+        if pre_insert_original_pose is None:
+            raise RuntimeError("Tilted pre-insert original pose is missing")
+
+        restore_start_pose = np.asarray(
+            xarm7.get_tcp_pose(is_radian=True), dtype=np.float64,
+        ).reshape(6)
+        restore_target_pose = restore_start_pose.copy()  # hold current XYZ
+        # SP_ROTにも使用した傾斜角の1/2をRollに適用する。
+        # 同一の値を使うことで回転角と挿入姿勢の補正を揃える。
+        left_book_tilt_deg = abs(
+            90.0 - float(image_guide_angle_deg)
+        )
+        if classification == "triangular_left_tilted":
+            # 実世界RIGHT傾斜：Rollは復元動作で変更しない。
+            restore_roll_offset_deg = 0.0
+            restore_target_pose[3] = float(restore_start_pose[3])
+        else:
+            # 実世界LEFT傾斜：基準Roll - |alpha|/2。
+            restore_roll_offset_deg = left_book_tilt_deg * TILTED_PRE_INSERT_ROLL_FACTOR
+            restore_target_pose[3] = (
+                float(pre_insert_original_pose[3])
+                - np.deg2rad(restore_roll_offset_deg)
+            )
+        restore_target_pose[4] = float(restore_start_pose[4])  # 1回目はPitch維持
+        restore_target_pose[5] = float(pre_insert_original_pose[5])
+
+        print("\n[LEFT-BOOK PRE-INSERT RPY RESTORE]")
+        print("start pose =", restore_start_pose.tolist())
+        print("target pose =", restore_target_pose.tolist())
+        motion_records.append({
+            "type": "motion_command",
+            "label": "TILTED PRE-INSERT RPY RESTORE (XYZ fixed)",
+            "start_tcp_pose_mm_rad": restore_start_pose.tolist(),
+            "target_tcp_pose_mm_rad": restore_target_pose.tolist(),
+            "velocity_mm_s": float(LEFT_TILTED_PRE_INSERT_YAW_VELOCITY_MM_S),
+            "acceleration_mm_s2": float(LEFT_TILTED_PRE_INSERT_YAW_ACCELERATION_MM_S2),
+        })
+        _save_storage_0911_motion_log(motion_log_path, motion_records)
+
+        restore_ret = xarm7._moveL(
+            restore_target_pose.tolist(),
+            float(LEFT_TILTED_PRE_INSERT_YAW_VELOCITY_MM_S),
+            float(LEFT_TILTED_PRE_INSERT_YAW_ACCELERATION_MM_S2),
+            False,
+        )
+        if restore_ret != 0:
+            raise RuntimeError(
+                f"Tilted pre-insert RPY restore failed: ret={restore_ret}"
+            )
+        wait_xarm_motion_done(xarm7)
+        assert_xarm_normal(xarm7)
+        restored_pose = np.asarray(
+            xarm7.get_tcp_pose(is_radian=True), dtype=np.float64,
+        ).reshape(6)
+        xyz_error_mm = restored_pose[:3] - restore_target_pose[:3]
+        rpy_error_deg = np.rad2deg(np.arctan2(
+            np.sin(restored_pose[3:6] - restore_target_pose[3:6]),
+            np.cos(restored_pose[3:6] - restore_target_pose[3:6]),
+        ))
+        print("XYZ restoration error [mm] =", xyz_error_mm.tolist())
+        print("RPY restoration error [deg] =", rpy_error_deg.tolist())
+        if np.any(np.abs(xyz_error_mm) > STORAGE_INSERT_XYZ_TOLERANCE_MM):
+            raise RuntimeError("Tilted XYZ changed during RPY restore")
+        if np.any(np.abs(rpy_error_deg) > STORAGE_INSERT_YAW_TOLERANCE_DEG):
+            raise RuntimeError("Tilted RPY restore incomplete")
+        print("[TILTED BOOK] RPY restored; ready for +X insertion")
+    return restore_roll_offset_deg
+
+
+def reverse_sp_rot_one_second_after_insert(
+    *, hand_worker: Any, insertion_command_started: threading.Event,
+    insertion_reverse_cancel: threading.Event, insertion_reverse_done: threading.Event,
+    insertion_reverse_errors: list[Exception],
+) -> None:
+    try:
+        insertion_command_started.wait()
+        if insertion_reverse_cancel.wait(SP_ROT_REVERSE_AFTER_INSERT_SEC):
+            return
+        angle = float(SPACER_RESET_OVERSHOOT_DEG)
+        if not (np.isfinite(angle) and 0.0 < angle <= MAX_SP_ROT_OVERSHOOT_DEG):
+            raise ValueError(f"invalid SP_ROT reverse angle: {angle}")
+        print(f"[INSERT +1s] SP_ROT reverse to {-angle:+.2f} deg")
+        hand_worker.rotate_spacer(-angle)
+        print("[INSERT +1s] SP_ROT reverse complete")
+    except Exception as exc:
+        insertion_reverse_errors.append(exc)
+    finally:
+        insertion_reverse_done.set()
+
+
+def execute_storage_first_insert(
+    *, xarm7: Any, classification: str, spacer_required: bool,
+    pre_insert_original_pose: np.ndarray,
+    restore_roll_offset_deg: float,
+    tilted_reach_z_offset_mm: float | None,
+    normal_reach_target_xyz: np.ndarray,
+    reach_target_xyz: np.ndarray,
+    spacer_insert_velocity: float, spacer_insert_acceleration: float,
+    motion_records: list[dict[str, Any]], motion_log_path: Path,
+    on_start: Any,
+) -> np.ndarray:
+    """Execute first +X insertion with the same XYZ/RPY guards and start gate."""
+    start_insert_pose = np.asarray(
+        xarm7.get_tcp_pose(is_radian=True), dtype=np.float64,
+    ).reshape(6)
+    insert_end_pose = start_insert_pose.copy()
+    insert_end_pose[0] += float(INSERT_WITH_SPACER_MM)
+    # 2回目の挿入では、高いリーチ姿勢からのZ下降を+X挿入と同じMoveLに統合する。
+    if classification in {
+        "triangular_left_tilted",
+        "triangular_right_tilted",
+    }:
+        if tilted_reach_z_offset_mm is None:
+            raise RuntimeError("tilted high-reach Z offset is missing")
+        insert_end_pose[2] += float(
+            normal_reach_target_xyz[2] - reach_target_xyz[2]
+        )
+    # Right-side tilted book only: advance +X and +Y simultaneously.
+    # LEFT-book tilt has already restored RPY before this MoveL.
+    if classification == "triangular_left_tilted":
+        insert_end_pose[1] += RIGHT_TILTED_INSERT_Y_MM
+    # LEFT-book tilt: hold restored Roll/Pitch/Yaw during +X.
+    # RIGHT-book tilt: restore Yaw only (Pitch was not modified).
+
+    if classification == "triangular_left_tilted":
+        # 実世界RIGHT傾斜：1回目挿入でも現在のRollを維持。
+        insert_end_pose[3] = float(start_insert_pose[3])
+    elif classification == "triangular_right_tilted":
+        # 実世界LEFT傾斜：従来の目標角度を維持。
+        insert_end_pose[3] = (
+            float(pre_insert_original_pose[3])
+            - np.deg2rad(restore_roll_offset_deg)
+        )
+
+    # 1回目の挿入では左右ともPitchを変更しない。
+    if classification in {
+        "triangular_left_tilted",
+        "triangular_right_tilted",
+    }:
+        insert_end_pose[4] = float(start_insert_pose[4])
+
+    insert_end_pose[5] = float(pre_insert_original_pose[5])
+
+    print("\n[0911 SPACER INSERT WITH YAW RESTORE]")
+    print("start pose =", start_insert_pose.tolist())
+    print("target pose =", insert_end_pose.tolist())
+    print("robot +X distance [mm] =", float(INSERT_WITH_SPACER_MM))
+    print("robot +Y distance [mm] =",
+          RIGHT_TILTED_INSERT_Y_MM if classification == "triangular_left_tilted" else 0.0)
+    roll_info = ("held (no Roll change)" if classification == "triangular_left_tilted"
+                 else "base-abs(alpha)/2")
+    print(f"First insertion: Pitch held; Roll={roll_info}; Yaw restored")
+    motion_records.append({
+        "type": "motion_command",
+        "label": "0911 SPACER INSERT WITH YAW RESTORE",
+        "start_tcp_pose_mm_rad": start_insert_pose.tolist(),
+        "target_tcp_pose_mm_rad": insert_end_pose.tolist(),
+        "velocity_mm_s": float(spacer_insert_velocity),
+        "acceleration_mm_s2": float(spacer_insert_acceleration),
+    })
+    _save_storage_0911_motion_log(motion_log_path, motion_records)
+    if spacer_required:
+        on_start()
+    ret = xarm7._moveL(
+        insert_end_pose.tolist(),
+        float(spacer_insert_velocity),
+        float(spacer_insert_acceleration),
+        False,
+    )
+    if ret != 0:
+        raise RuntimeError(f"Yaw-restoring insertion failed: ret={ret}")
+    spacer_insert_pose = np.asarray(
+        xarm7.get_tcp_pose(is_radian=True), dtype=np.float64,
+    ).reshape(6)
+    final_yaw_error = np.arctan2(
+        np.sin(spacer_insert_pose[5] - pre_insert_original_pose[5]),
+        np.cos(spacer_insert_pose[5] - pre_insert_original_pose[5]),
+    )
+    print("after insert TCP =", spacer_insert_pose.tolist())
+    position_error_xyz = insert_end_pose[:3] - spacer_insert_pose[:3]
+    print("insertion XYZ target error [mm] =", position_error_xyz.tolist())
+    xarm_state = xarm7.get_state()
+    xarm_error = int(xarm7.arm.error_code)
+    if xarm_state in (4, 5) or xarm_error != 0:
+        raise RuntimeError(
+            f"xArm abnormal after insertion: state={xarm_state}, error={xarm_error}"
+        )
+    if np.any(np.abs(position_error_xyz) > STORAGE_INSERT_XYZ_TOLERANCE_MM):
+        raise RuntimeError(
+            "Insertion XYZ target not reached; stop before spacer reset/retraction: "
+            f"error_xyz_mm={position_error_xyz.tolist()}"
+        )
+    # 1回目の挿入でPitchが開始時の角度を維持したことを確認する。
+    if classification in {
+        "triangular_left_tilted", "triangular_right_tilted"
+    }:
+        first_pitch_error = np.arctan2(
+            np.sin(spacer_insert_pose[4] - start_insert_pose[4]),
+            np.cos(spacer_insert_pose[4] - start_insert_pose[4]),
+        )
+        print(
+            "[FIRST INSERT] Pitch hold error = "
+            f"{np.rad2deg(first_pitch_error):+.3f} deg"
+        )
+        if abs(np.rad2deg(first_pitch_error)) > STORAGE_INSERT_YAW_TOLERANCE_DEG:
+            raise RuntimeError("Pitch changed during first insertion")
+
+    print(f"Yaw restoration error = {np.rad2deg(final_yaw_error):+.3f} deg")
+    if abs(np.rad2deg(final_yaw_error)) > STORAGE_INSERT_YAW_TOLERANCE_DEG:
+        raise RuntimeError("Yaw did not return to the pre-tilt angle")
+    return spacer_insert_pose
+
+
+def execute_storage_final_push_with_z_lowering(
+    *, xarm7: Any, classification: str, spacer_required: bool,
+    pre_insert_original_pose: np.ndarray | None,
+    motion_records: list[dict[str, Any]], motion_log_path: Path,
+    tilted_pre_insert_y_mm: float = 0.0,
+) -> np.ndarray:
+    start_pose = np.asarray(
+        xarm7.get_tcp_pose(is_radian=True), dtype=float,
+    ).reshape(6)
+    target_pose = start_pose.copy()
+    target_pose[0] += float(FINAL_BOOK_PUSH_MM)
+    # 実世界左側の本が傾斜している場合だけ、1回目挿入前のY移動を相殺する。
+    # triangular_right_tilted = physical LEFT book tilted.
+    y_restore_mm = (
+        -float(tilted_pre_insert_y_mm)
+        if spacer_required and classification == "triangular_right_tilted"
+        else 0.0
+    )
+    if not np.isfinite(y_restore_mm):
+        raise RuntimeError("nonfinite tilted pre-insert Y restoration")
+    target_pose[1] += y_restore_mm
+    target_pose[2] -= float(STORAGE_RELEASE_LOWER_Z_MM)
+    # 2回目の挿入(+X/-Z)と同時にPitchを従来の復帰目標へ戻す。
+    if spacer_required and pre_insert_original_pose is not None:
+        if classification == "triangular_right_tilted":
+            target_pose[4] = float(pre_insert_original_pose[4])
+        elif classification == "triangular_left_tilted":
+            target_pose[4] = (
+                float(pre_insert_original_pose[4])
+                - np.deg2rad(LEFT_BOOK_TILTED_REACH_PITCH_DEG)
+            )
+    print("\n[0911 FINAL PUSH + RELEASE Z SIMULTANEOUS]")
+    print("start pose =", start_pose.tolist())
+    print("target pose =", target_pose.tolist())
+    print(f"command dX={FINAL_BOOK_PUSH_MM:+.2f} mm, "
+          f"dY={y_restore_mm:+.2f} mm, "
+          f"dZ={-STORAGE_RELEASE_LOWER_Z_MM:+.2f} mm")
+    motion_records.append({
+        "type": "motion_command",
+        "label": "0911 FINAL PUSH + RELEASE Z SIMULTANEOUS",
+        "start_tcp_pose_mm_rad": start_pose.tolist(),
+        "target_tcp_pose_mm_rad": target_pose.tolist(),
+        "y_restoration_mm": y_restore_mm,
+        "velocity_mm_s": float(FINAL_BOOK_PUSH_VELOCITY_MM_S),
+        "acceleration_mm_s2": float(FINAL_BOOK_PUSH_ACCELERATION_MM_S2),
+    })
+    _save_storage_0911_motion_log(motion_log_path, motion_records)
+    ret = xarm7._moveL(
+        target_pose.tolist(),
+        float(FINAL_BOOK_PUSH_VELOCITY_MM_S),
+        float(FINAL_BOOK_PUSH_ACCELERATION_MM_S2),
+        False,
+    )
+    if ret != 0:
+        raise RuntimeError(f"final simultaneous XZ MoveL failed: ret={ret}")
+    actual = np.asarray(
+        xarm7.get_tcp_pose(is_radian=True), dtype=float,
+    ).reshape(6)
+    xyz_error = target_pose[:3] - actual[:3]
+    state = xarm7.get_state()
+    error = int(xarm7.arm.error_code)
+    print("[FINAL XZ] actual pose =", actual.tolist())
+    print("[FINAL XZ] XYZ target error [mm] =", xyz_error.tolist())
+    if spacer_required and classification in {
+        "triangular_left_tilted", "triangular_right_tilted"
+    }:
+        pitch_error_deg = float(np.rad2deg(np.arctan2(
+            np.sin(actual[4] - target_pose[4]),
+            np.cos(actual[4] - target_pose[4]),
+        )))
+        print(f"[SECOND INSERT] Pitch restoration error = {pitch_error_deg:+.3f} deg")
+        if abs(pitch_error_deg) > STORAGE_INSERT_YAW_TOLERANCE_DEG:
+            raise RuntimeError(
+                f"Second insertion Pitch restoration failed: {pitch_error_deg:+.3f} deg"
+            )
+    if (state in (4, 5) or error != 0
+            or np.any(np.abs(xyz_error) > STORAGE_INSERT_XYZ_TOLERANCE_MM)):
+        raise RuntimeError("final XZ pose was not reached: "
+                           f"state={state}, error={error}, "
+                           f"xyz_error={xyz_error.tolist()}")
+    return actual
+
+
+def reset_then_retract_during_final_push(
+    *, hand_worker: Any, start_gate: threading.Event,
+    insertion_reverse_done: threading.Event,
+    insertion_reverse_errors: list[Exception],
+    insertion_reverse_cancel: threading.Event,
+    mechanism_status: dict[str, bool], mechanism_errors: list[Exception],
+    rotation_overtravel_done: threading.Event, rotation_home_done: threading.Event,
+) -> None:
+    try:
+        start_gate.wait()
+        angle = float(SPACER_RESET_OVERSHOOT_DEG)
+        hold_sec = SP_ROT_ZERO_AFTER_LIN_START_SEC  # from worker acknowledgment
+        if not (np.isfinite(angle) and 0.0 < angle <= MAX_SP_ROT_OVERSHOOT_DEG):
+            raise ValueError(f"invalid SP_ROT reverse overshoot: {angle}")
+        if not (np.isfinite(hold_sec) and hold_sec >= 0.0):
+            raise ValueError(f"invalid SP_ROT overshoot hold: {hold_sec}")
+
+        # Reversal was initiated during insertion; do not command it twice.
+        if not insertion_reverse_done.wait(timeout=ONE_SHOT_SP_LIN_BACK_TIMEOUT_SEC):
+            raise RuntimeError("timed out waiting for insertion-time SP_ROT reverse")
+        if insertion_reverse_errors:
+            raise RuntimeError(
+                f"insertion-time SP_ROT reverse failed: {insertion_reverse_errors[0]!r}"
+            )
+        if insertion_reverse_cancel.is_set():
+            raise RuntimeError("insertion-time SP_ROT reverse was cancelled")
+        mechanism_status["rotation_overtravel"] = True
+        rotation_overtravel_done.set()
+
+        # SP_ROT -15°の完了を確認した直後にSP_LIN収縮を開始する。
+        print("[PARALLEL DXL] SP_ROT -15 done -> start SP_LIN BACK")
+        print("[SP_LIN BACK] starting retraction and PWM detection")
+
+        started = hand_worker.contract_sp_lin_2_start(
+            timeout_sec=SP_LIN_BACK_START_TIMEOUT_SEC,
+        )
+
+        if started is not True:
+            raise RuntimeError("SP_LIN background start failed")
+
+        mechanism_status["linear_command_sent"] = True
+        lin_start_ack_time = time.monotonic()
+        print("[SP_LIN BACK] background start acknowledged")
+
+        # 正常開始を確認できた場合だけ、1秒後にSP_ROTを0°へ戻す。
+        # SP_LINの収縮/PWM監視はworker内で並列実行される。
+        remaining = hold_sec - (time.monotonic() - lin_start_ack_time)
+        if remaining > 0:
+            time.sleep(remaining)
+
+        status = hand_worker.sp_lin_task_status()
+        if status["failed"]:
+            raise RuntimeError(
+                f"SP_LIN failed before SP_ROT reset: {status['error']}"
+            )
+        if not status["running"] and not status["completed"]:
+            raise RuntimeError(
+                f"SP_LIN state unknown before SP_ROT reset: {status}"
+            )
+
+        print("[PARALLEL DXL] SP_LIN start +1s -> SP_ROT reset to 0")
+        hand_worker.reset_rot(asynchronous=False)
+        mechanism_status["rotation_reset"] = True
+        rotation_home_done.set()
+        print("[PARALLEL DXL] SP_ROT zero restored")
+
+    except Exception as exc:
+        mechanism_errors.append(exc)
+        rotation_overtravel_done.set()
+        rotation_home_done.set()
+        print(f"[PARALLEL DXL] ERROR: {exc!r}")
+
+
+def open_left_tilted_spacer_with_y(
+    *, hand_worker: Any, xarm7: Any, spacer_command_angle_deg: float,
+    tilted_pre_insert_y_mm: float, sp_lin_front_steps: float,
+    motion_records: list[dict[str, Any]], motion_log_path: Path,
+) -> None:
+    """Open SP_ROT, then apply pre-insertion Y shift for physical left tilt."""
+    print(
+        "[STORAGE SIDE MAPPING] image-right tilted boundary = "
+        "real-world left tilted book"
+    )
+    print("\n[STORAGE SPACER TIMING]")
+    print(
+        "rotation start delay = "
+        f"{SPACER_ROTATION_START_DELAY_SEC:.3f} sec"
+    )
+    print(
+        "rotation reset advance = "
+        f"{SPACER_ROTATION_RESET_ADVANCE_SEC:.3f} sec"
+    )
+    left_virtual_initial_state = None
+    left_virtual_initial_pose = None
+    left_virtual_initial_tip = None
+    if ENABLE_SPACER_VIRTUAL_TCP:
+        if SPACER_VIRTUAL_TCP_GEOMETRY is None:
+            raise RuntimeError(
+                "spacer virtual TCP geometry disappeared at runtime"
+            )
+        left_virtual_initial_state = (
+            _read_spacer_virtual_tcp_state()
+        )
+        left_virtual_initial_pose = np.asarray(
+            xarm7.get_tcp_pose(is_radian=True),
+            dtype=np.float64,
+        ).reshape(6)
+        left_virtual_initial_tip = (
+            calculate_spacer_tip_position_robot(
+                left_virtual_initial_pose,
+                _require_spacer_virtual_tcp_geometry(),
+                sp_lin_position_steps=(
+                    left_virtual_initial_state
+                    .sp_lin_position_steps
+                ),
+                sp_rot_angle_deg=(
+                    left_virtual_initial_state.sp_rot_angle_deg
+                ),
+            )
+        )
+    time.sleep(SPACER_ROTATION_START_DELAY_SEC)
+
+    # 実世界左傾き：従来どおりSP_ROT回転後、1回目挿入前にYだけ移動。
+    # RPY、X、Zは変更しない。
+    hand_worker.rotate_spacer(float(spacer_command_angle_deg))
+    assert_xarm_normal(xarm7)
+    if abs(tilted_pre_insert_y_mm) > 1e-6:
+        pre_y_pose = np.asarray(
+            xarm7.get_tcp_pose(is_radian=True), dtype=np.float64
+        ).reshape(6)
+        target_y_pose = pre_y_pose.copy()
+        target_y_pose[1] += float(tilted_pre_insert_y_mm)
+        print(
+            "[LEFT-TILTED PRE-INSERT Y] "
+            f"dY={tilted_pre_insert_y_mm:+.2f}mm "
+            "(XYZ: Y only, RPY unchanged)"
+        )
+        motion_records.append({
+            "type": "motion_command",
+            "label": "LEFT-TILTED PRE-INSERT Y",
+            "start_tcp_pose_mm_rad": pre_y_pose.tolist(),
+            "target_tcp_pose_mm_rad": target_y_pose.tolist(),
+            "velocity_mm_s": float(TILTED_SPACER_INSERT_VELOCITY_MM_S),
+            "acceleration_mm_s2": float(TILTED_SPACER_INSERT_ACCELERATION_MM_S2),
+        })
+        _save_storage_0911_motion_log(motion_log_path, motion_records)
+        ret_y = xarm7._moveL(
+            target_y_pose.tolist(),
+            float(TILTED_SPACER_INSERT_VELOCITY_MM_S),
+            float(TILTED_SPACER_INSERT_ACCELERATION_MM_S2),
+            False,
+        )
+        if ret_y != 0:
+            raise RuntimeError(f"LEFT-TILTED PRE-INSERT Y failed: ret={ret_y}")
+        assert_xarm_normal(xarm7)
+    print(
+        "[LEFT-TILTED SPACER] "
+        f"SP_ROT={spacer_command_angle_deg:+.2f}deg, "
+        f"xArm dY={tilted_pre_insert_y_mm:+.2f}mm completed"
+    )
+    if ENABLE_SPACER_VIRTUAL_TCP:
+        if (
+            left_virtual_initial_state is None
+            or left_virtual_initial_pose is None
+            or left_virtual_initial_tip is None
+        ):
+            raise RuntimeError(
+                "LEFT virtual TCP diagnostic state is incomplete"
+            )
+        _record_left_tilted_virtual_tcp_rotation(
+            xarm7=xarm7,
+            initial_tcp_pose=left_virtual_initial_pose,
+            initial_state=left_virtual_initial_state,
+            initial_tip_robot_mm=left_virtual_initial_tip,
+            sp_lin_target_steps=sp_lin_front_steps,
+            records=motion_records,
+            log_path=motion_log_path,
+        )

@@ -1173,8 +1173,8 @@ def main_sequence(  # pyright: ignore[reportGeneralTypeIssues]
             safe_motion(
                 lambda: arm._moveL(
                     capture_pose_for_retry,
-                    velocity=80.0,
-                    acceleration=40.0,
+                    velocity=120.0,
+                    acceleration=80.0,
                     asynchronous=False,
                 ),
                 monitor,
@@ -3342,8 +3342,8 @@ def main():
         arm=arm,
         monitor=monitor,
         yaml_path=config["paths"]["waypoint"]["init_to_capture"]["right"],
-        speed=1.0,
-        accel=1.0,
+        speed=1.5,
+        accel=1.5,
     )
 
     executor.add_node(waypoint_node)
