@@ -273,6 +273,9 @@ def Move_to_Container(
 
         waypoint_node.reset()
 
+        waypoint_node.speed = 2.0
+        waypoint_node.accel = 2.0
+
         waypoint_node.play_direct(
             CONFIG_DIR
             + "move_to_container_t.yaml"
@@ -388,9 +391,10 @@ def Move_to_Container(
         "CONTAINER_POSITIONING"
     ):
 
-        waypoint_node.play_direct(
-            yaml_path
-        )
+        waypoint_node.speed = 2
+        waypoint_node.accel = 2
+
+        waypoint_node.play_direct(yaml_path)
 
         while not waypoint_node.is_finished():
             time.sleep(0.1)
@@ -433,7 +437,9 @@ def Move_to_Container(
     ):
 
         arm.moveL_z_offset(
-            z_drop
+            z_drop,
+            velocity=150,
+            acceleration=150,
         )
 
     set_stage(

@@ -36,6 +36,7 @@ import cv2
 import numpy as np
 import torch
 from PIL import Image, ImageOps
+from storage.front_edge_roi import SlantedROI, roi_mask as exact_roi_mask, row_interval
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent
@@ -1107,11 +1108,9 @@ def create_roi(
 def residual_from_roi(
     image_shape: tuple[int, int], roi: list[int] | None, spine_masks: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
-    roi_mask = np.zeros(image_shape, dtype=bool)
+    roi_mask = exact_roi_mask(roi, image_shape)
     if roi is None:
         return roi_mask, roi_mask.copy()
-    x1, y1, x2, y2 = roi
-    roi_mask[y1:y2, x1:x2] = True
     spine_union = (
         np.any(spine_masks, axis=0)
         if len(spine_masks)
@@ -1150,8 +1149,10 @@ def build_obstacle_sequence(
         left_boundary = np.zeros(spine_masks.shape[1:], dtype=bool)
         right_boundary = np.zeros(spine_masks.shape[1:], dtype=bool)
         if x2 > x1 and y2 > y1:
-            left_boundary[y1:y2, x1] = True
-            right_boundary[y1:y2, x2 - 1] = True
+            for y in range(y1, y2):
+                row_left, row_right = row_interval(roi, y)
+                left_boundary[y, row_left] = True
+                right_boundary[y, row_right - 1] = True
             append_obstacle("roi_left_boundary", -1, left_boundary)
     for index in spine_indices:
         if 0 <= index < len(spine_masks):
@@ -1210,6 +1211,7 @@ def build_held_book_occlusion_masks(
         rows_with_band = 0
         boundary_points: list[list[int]] = []
         for y in range(max(0, y1_roi), min(height, y2_roi)):
+            row_x1, row_x2 = row_interval(roi, y) if roi is not None else (x1_roi, x2_roi)
             xs = np.flatnonzero(mask[y])
             if not len(xs):
                 continue
@@ -1218,10 +1220,10 @@ def build_held_book_occlusion_masks(
             boundary_points.append([held_left_x, int(y)])
             band_x1 = max(
                 0,
-                int(x1_roi),
+                int(row_x1),
                 held_left_x - HELD_BOOK_LEFT_OCCLUSION_WIDTH_PX,
             )
-            band_x2 = min(width, int(x2_roi), held_left_x)
+            band_x2 = min(width, int(row_x2), held_left_x)
             if band_x2 <= band_x1:
                 continue
             left_band[y, band_x1:band_x2] = True
@@ -1241,6 +1243,8 @@ def build_held_book_occlusion_masks(
             }
         )
 
+    if isinstance(roi, SlantedROI):
+        left_band &= roi.mask()
     occlusion_mask = front_mask | left_band
     metadata = {
         "enabled": bool(held_indices),
@@ -1662,19 +1666,20 @@ def extract_space_candidates_by_obstacle_pairs(
         rows_missing_left_mask = 0
         rows_missing_right_mask = 0
         for y in range(y1_roi, y2_roi):
-            left_x = np.flatnonzero(left["mask"][y, x1_roi:x2_roi])
-            right_x = np.flatnonzero(right["mask"][y, x1_roi:x2_roi])
+            row_x1, row_x2 = row_interval(roi, y)
+            left_x = np.flatnonzero(left["mask"][y, row_x1:row_x2])
+            right_x = np.flatnonzero(right["mask"][y, row_x1:row_x2])
             if not len(left_x):
                 rows_missing_left_mask += 1
             else:
                 left_actual_boundary_x[y - y1_roi] = (
-                    x1_roi + int(left_x.max())
+                    row_x1 + int(left_x.max())
                 )
             if not len(right_x):
                 rows_missing_right_mask += 1
             else:
                 right_actual_boundary_x[y - y1_roi] = (
-                    x1_roi + int(right_x.min())
+                    row_x1 + int(right_x.min())
                 )
 
         left_has_bottom_tail = bool(
@@ -2247,8 +2252,16 @@ def draw_roi(rgb: np.ndarray, roi: list[int] | None) -> np.ndarray:
         return output
     x1, y1, x2, y2 = roi
     output = (0.25 * rgb).astype(np.uint8)
-    output[y1:y2, x1:x2] = rgb[y1:y2, x1:x2]
-    cv2.rectangle(output, (x1, y1), (x2 - 1, y2 - 1), ROI_COLOR_RGB, 3)
+    mask = exact_roi_mask(roi, rgb.shape[:2])
+    output[mask] = rgb[mask]
+    if isinstance(roi, SlantedROI):
+        for y in range(y1, y2):
+            output[y, roi.row_left[y]] = ROI_COLOR_RGB
+            output[y, roi.row_right[y] - 1] = ROI_COLOR_RGB
+        cv2.line(output, (roi.row_left[y1], y1), (roi.row_right[y1] - 1, y1), ROI_COLOR_RGB, 3)
+        cv2.line(output, (roi.row_left[y2 - 1], y2 - 1), (roi.row_right[y2 - 1] - 1, y2 - 1), ROI_COLOR_RGB, 3)
+    else:
+        cv2.rectangle(output, (x1, y1), (x2 - 1, y2 - 1), ROI_COLOR_RGB, 3)
     cv2.putText(
         output,
         "ROI",
@@ -2325,7 +2338,10 @@ def draw_all_space_candidates(
         )
     if roi is not None:
         x1, y1, x2, y2 = roi
-        cv2.rectangle(output, (x1, y1), (x2 - 1, y2 - 1), ROI_COLOR_RGB, 2)
+        if isinstance(roi, SlantedROI):
+            output = draw_roi(output, roi)
+        else:
+            cv2.rectangle(output, (x1, y1), (x2 - 1, y2 - 1), ROI_COLOR_RGB, 2)
     return output
 
 
@@ -2347,7 +2363,38 @@ def draw_selected_space(
         ).astype(np.uint8)
     if roi is not None:
         x1, y1, x2, y2 = roi
-        cv2.rectangle(output, (x1, y1), (x2 - 1, y2 - 1), ROI_COLOR_RGB, 2)
+        if isinstance(roi, SlantedROI):
+            for y in range(y1, y2):
+                output[y, roi.row_left[y]] = ROI_COLOR_RGB
+                output[y, roi.row_right[y] - 1] = ROI_COLOR_RGB
+        else:
+            cv2.rectangle(output, (x1, y1), (x2 - 1, y2 - 1), ROI_COLOR_RGB, 2)
+    return output
+
+
+def render_final_space_overlay(
+    rgb: np.ndarray,
+    final_mask: np.ndarray,
+    target_px: tuple[int, int] | None = None,
+    *,
+    alpha: float = SPACE_ALPHA,
+    target_radius: int = 8,
+    target_ring: bool = False,
+) -> np.ndarray:
+    """Render the final mask and target on a pristine RGB image only."""
+    output = np.asarray(rgb).copy()
+    mask = np.asarray(final_mask, dtype=bool)
+    if output.ndim != 3 or output.shape[2] != 3 or mask.shape != output.shape[:2]:
+        raise ValueError("final overlay RGB and mask shapes do not match")
+    color = np.asarray(FINAL_SPACE_COLOR_RGB, dtype=np.float32)
+    output[mask] = (
+        (1.0 - alpha) * output[mask].astype(np.float32) + alpha * color
+    ).astype(np.uint8)
+    if target_px is not None:
+        point = tuple(int(round(float(value))) for value in target_px)
+        cv2.circle(output, point, target_radius, (255, 0, 255), -1)
+        if target_ring:
+            cv2.circle(output, point, target_radius, (255, 255, 255), 2)
     return output
 
 
@@ -2628,12 +2675,7 @@ def save_storage_recognition_debug(
     save_png(output_dir / "all_space_candidates_overlay.png", candidate_overlay)
     save_png(
         output_dir / "final_space_overlay.png",
-        draw_selected_space(
-            rgb,
-            result.selected_space,
-            result.final_labels,
-            result.roi,
-        ),
+        render_final_space_overlay(rgb, result.selected_space_mask),
     )
 
 
@@ -2645,10 +2687,7 @@ def save_storage_recognition_masks(
 ) -> Path:
     """Save the minimal exact masks that are not in the SAM3 instance NPZs."""
     image_shape = result.residual.shape
-    roi_mask = np.zeros(image_shape, dtype=bool)
-    if result.roi is not None:
-        x0, y0, x1, y1 = (int(value) for value in result.roi)
-        roi_mask[y0:y1, x0:x1] = True
+    roi_mask = exact_roi_mask(result.roi, image_shape)
     valid_held_indices = sorted(
         index
         for index in held_book_indices

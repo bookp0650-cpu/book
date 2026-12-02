@@ -193,7 +193,7 @@ J_ACC_1 = 2.0
 SECOND_POSE_DX = 177.5
 #SECOND_POSE_DX = 227.5
 INSERT_DX = 90.0
-INSERT_DZ = 70.0
+INSERT_DZ = 80.0
 RETRIEVAL_DX = SECOND_POSE_DX + INSERT_DX
 PASS_POLL_DY = 500.0
 PASS_POLL_DX = -60.0
@@ -371,7 +371,8 @@ class XArm7:
     - UR movel  -> set_position   (cartesian space straight-line)
     """
 
-    def __init__(self, node, host: str = XARM_HOST, is_radian: bool = True):
+    def __init__(self, node, host: str = XARM_HOST, is_radian: bool = True,
+                 initialize_controller: bool = True):
         self.node = node
         self.move_tcp = MoveTCPClient(node)
         print("wentinit")
@@ -381,6 +382,11 @@ class XArm7:
         """
         self.host = host
         self.arm = XArmAPI(host, is_radian=is_radian)
+        self.is_radian = is_radian
+        if not initialize_controller:
+            # Storage ROC must observe a protection stop without clearing or
+            # rearming it. Existing callers retain their initialization path.
+            return
 
         #clean error and warn
         if self.arm.warn_code != 0:
@@ -500,8 +506,8 @@ class XArm7:
 
     def moveL_tcp_z_offset(self,
                         dz_mm: float,
-                        velocity: float = 120,
-                        acceleration: float = TCP_ACC_2,
+                        velocity: float = 150,
+                        acceleration: float = 100,
                         asynchronous: bool = False):
         """
         棚段ごとのTCP Z微調整（相対移動）。
@@ -1717,7 +1723,7 @@ class XArm7:
         そのZ移動量の4/15だけ -X方向へ同時移動する。
         """
 
-        retract_dz = INSERT_DZ + 50.0
+        retract_dz = INSERT_DZ + 90.0
         retract_dx = retract_dz * (4.0 / 15.0)
 
         next_pose_relative = [
@@ -1750,7 +1756,7 @@ class XArm7:
         velocity: float = TCP_VEL_1,
         acceleration: float = TCP_ACC_2,
         j1_threshold: float = 2.8,
-        j2_threshold: float = 7.6,
+        j2_threshold: float = 5.1,
         required_count: int = 1,
         sample_interval: float = 0.02,
         timeout: float = 10.0,
@@ -1784,40 +1790,60 @@ class XArm7:
 
         arm = self.arm
         
-        current_log = []   # [(経過時間, J1電流(生値), J1電流(絶対値)), ...]
+        current_log = []
+        start_time = None
+        log_origin = time.monotonic()
+        result_reason = "exception"
+        result_detail = ""
+        baseline = None
 
-        # ==================================================
-        # 電流ログ保存
-        # ==================================================
-        def save_current_log(result_reason):
+        def record_current(event, currents=None, *, error_code=None, moving=None):
+            # Cached SDK report only; no additional controller requests.
             if log_dir is None:
-                return None
+                return
+            try:
+                values = list(arm.currents if currents is None else currents)
+                values = [float(v) for v in values[:7]]
+                values += [None] * (7 - len(values))
+            except Exception:
+                values = [None] * 7
+            now = time.monotonic()
+            current_log.append([
+                now - log_origin,
+                None if start_time is None else now - start_time,
+                event, getattr(arm, "state", None),
+                getattr(arm, "error_code", None) if error_code is None else error_code,
+                getattr(arm, "warn_code", None),
+                moving, j1_threshold, j2_threshold, required_count, sample_interval,
+                *values,
+                *[None if v is None else abs(v) for v in values],
+                *[None if baseline is None or v is None or baseline[n] is None
+                  else v - baseline[n] for n, v in enumerate(values)],
+            ])
 
+        def save_current_log():
+            if log_dir is None:
+                return
             import csv
-            from pathlib import Path as _Path
-            from datetime import datetime as _datetime
-
-            log_dir_path = _Path(log_dir)
+            from datetime import datetime
+            log_dir_path = Path(log_dir)
             log_dir_path.mkdir(parents=True, exist_ok=True)
-
-            ts = _datetime.now().strftime("%Y%m%d_%H%M%S")
-            csv_path = log_dir_path / f"j1_current_log_{ts}.csv"
-
-            with csv_path.open("w", newline="", encoding="utf-8") as f:
-                writer = csv.writer(f)
-                writer.writerow(["roll_deg", "result", "max_j1_current_abs"])
+            ts = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+            csv_path = log_dir_path / f"joint_current_log_{ts}.csv"
+            with csv_path.open("x", newline="", encoding="utf-8") as file:
+                writer = csv.writer(file)
                 writer.writerow([
-                    roll_deg,
-                    result_reason,
-                    max_j1_current_abs,
+                    "elapsed_log_sec", "elapsed_insert_sec", "event", "state",
+                    "error_code", "warn_code", "moving", "j1_threshold_A",
+                    "j2_threshold_A", "required_count", "sample_interval_sec",
+                    *[f"j{n}_current_A" for n in range(1, 8)],
+                    *[f"j{n}_abs_A" for n in range(1, 8)],
+                    *[f"j{n}_delta_A" for n in range(1, 8)],
+                    "roll_deg", "result", "detail",
                 ])
-                writer.writerow([])
-                writer.writerow(["elapsed_sec", "j1_current_raw", "j1_current_abs"])
                 for row in current_log:
-                    writer.writerow(row)
-
-            print(f"[CURRENT LOG] saved: {csv_path}")
-            return csv_path
+                    writer.writerow([*row, roll_deg, result_reason, result_detail])
+            print(f"[CURRENT LOG] saved: {csv_path} ({len(current_log)} rows)")
 
         # ==================================================
         # 入力確認
@@ -1936,12 +1962,13 @@ class XArm7:
                     f"J2電流値が不正です: {j2}"
                 )
 
-            return j1, j2
+            return j1, j2, currents
 
         # ==================================================
         # 停止
         # ==================================================
         def stop_motion():
+            record_current("stop_command")
             result = arm.set_state(4)
 
             check_result(
@@ -2052,267 +2079,296 @@ class XArm7:
 
             return retry_target_pose
 
-        # ==================================================
-        # 電流レポート
-        # ==================================================
-        check_result(
-            "電流レポート設定",
-            arm.set_report_tau_or_i(1),
-        )
-
-        time.sleep(0.2)
-
-        # ==================================================
-        # -Z挿入開始
-        # ==================================================
-        result = (
-            self.moveL_to_storage_insert_z(
-                velocity=velocity,
-                acceleration=acceleration,
-                asynchronous=True,
-            )
-        )
-
-        check_result(
-            "入庫Z挿入",
-            result,
-        )
-
-        start_time = time.monotonic()
-
-        j1_trigger_count = 0
-        j2_trigger_count = 0
-        moving_detected = False
-
-        max_j1_current_abs = 0.0
-        max_j2_current_abs = 0.0
-
-        # ==================================================
-        # 電流監視
-        # ==================================================
-        while True:
-
-            elapsed = (
-                time.monotonic()
-                - start_time
+        try:
+            # ==================================================
+            # 電流レポート
+            # ==================================================
+            check_result(
+                "電流レポート設定",
+                arm.set_report_tau_or_i(1),
             )
 
-            if not arm.connected:
-                raise RuntimeError(
-                    "xArmとの接続が切断されました"
-                )
-
-            if arm.error_code != 0:
-                stop_motion()
-
-                raise RuntimeError(
-                    "入庫挿入中にxArmエラー: "
-                    f"error_code={arm.error_code}"
-                )
-
-            j1_current, j2_current = (
-                get_j1_j2_current()
-            )
-
-            j1_current_abs = abs(j1_current)
-            j2_current_abs = abs(j2_current)
-
-            max_j1_current_abs = max(
-                max_j1_current_abs,
-                j1_current_abs,
-            )
-
-            max_j2_current_abs = max(
-                max_j2_current_abs,
-                j2_current_abs,
-            )
-
-
-            # J1
-            if j1_current_abs > j1_threshold:
-                j1_trigger_count += 1
-            else:
-                j1_trigger_count = 0
-
-
-            # J2
-            if j2_current_abs > j2_threshold:
-                j2_trigger_count += 1
-            else:
-                j2_trigger_count = 0
-
-
-            j1_triggered = (
-                j1_trigger_count
-                >= required_count
-            )
-
-            j2_triggered = (
-                j2_trigger_count
-                >= required_count
-            )
+            time.sleep(0.2)
 
             # ==================================================
-            # 電流超過
+            # -Z挿入開始
             # ==================================================
-            if j1_triggered or j2_triggered:
-                if j1_triggered and j2_triggered:
-                    trigger_joint = "J1+J2"
-                elif j1_triggered:
-                    trigger_joint = "J1"
+            if log_dir is not None:
+                try:
+                    baseline = [float(v) for v in list(arm.currents)[:7]]
+                    baseline += [None] * (7 - len(baseline))
+                except Exception:
+                    baseline = None
+            record_current("baseline", baseline)
+            start_time = time.monotonic()
+            record_current("insert_command")
+            result = (
+                self.moveL_to_storage_insert_z(
+                    velocity=velocity,
+                    acceleration=acceleration,
+                    asynchronous=True,
+                )
+            )
+
+            check_result(
+                "入庫Z挿入",
+                result,
+            )
+
+            record_current("insert_command_return")
+            monitor_start_time = time.monotonic()
+
+            j1_trigger_count = 0
+            j2_trigger_count = 0
+            moving_detected = False
+
+            max_j1_current_abs = 0.0
+            max_j2_current_abs = 0.0
+
+            # ==================================================
+            # 電流監視
+            # ==================================================
+            while True:
+
+                elapsed = (
+                    time.monotonic()
+                    - monitor_start_time
+                )
+
+                if not arm.connected:
+                    raise RuntimeError(
+                        "xArmとの接続が切断されました"
+                    )
+
+                error_code_before_stop = arm.error_code
+                if error_code_before_stop != 0:
+                    record_current("controller_error", error_code=error_code_before_stop)
+                    stop_motion()
+                    raise RuntimeError(
+                        "入庫挿入中にxArmエラー: "
+                        f"error_code={error_code_before_stop}"
+                    )
+
+                j1_current, j2_current, currents = get_j1_j2_current()
+                record_current("sample", currents, error_code=error_code_before_stop)
+
+                j1_current_abs = abs(j1_current)
+                j2_current_abs = abs(j2_current)
+
+                max_j1_current_abs = max(
+                    max_j1_current_abs,
+                    j1_current_abs,
+                )
+
+                max_j2_current_abs = max(
+                    max_j2_current_abs,
+                    j2_current_abs,
+                )
+
+
+                # J1
+                if j1_current_abs > j1_threshold:
+                    j1_trigger_count += 1
                 else:
-                    trigger_joint = "J2"
+                    j1_trigger_count = 0
 
-                print(
-                    "[STORAGE INSERT] "
-                    f"{trigger_joint} 電流閾値超過"
+
+                # J2
+                if j2_current_abs > j2_threshold:
+                    j2_trigger_count += 1
+                else:
+                    j2_trigger_count = 0
+
+
+                j1_triggered = (
+                    j1_trigger_count
+                    >= required_count
                 )
 
-                print(
-                    f"J1 raw={j1_current:+.3f}, "
-                    f"abs={j1_current_abs:.3f}, "
-                    f"threshold={j1_threshold:.3f}"
+                j2_triggered = (
+                    j2_trigger_count
+                    >= required_count
                 )
 
-                print(
-                    f"J2 raw={j2_current:+.3f}, "
-                    f"abs={j2_current_abs:.3f}, "
-                    f"threshold={j2_threshold:.3f}"
+                # ==================================================
+                # 電流超過
+                # ==================================================
+                if j1_triggered or j2_triggered:
+                    if j1_triggered and j2_triggered:
+                        trigger_joint = "J1+J2"
+                    elif j1_triggered:
+                        trigger_joint = "J1"
+                    else:
+                        trigger_joint = "J2"
+
+                    print(
+                        "[STORAGE INSERT] "
+                        f"{trigger_joint} 電流閾値超過"
+                    )
+
+                    print(
+                        f"J1 raw={j1_current:+.3f}, "
+                        f"abs={j1_current_abs:.3f}, "
+                        f"threshold={j1_threshold:.3f}"
+                    )
+
+                    print(
+                        f"J2 raw={j2_current:+.3f}, "
+                        f"abs={j2_current_abs:.3f}, "
+                        f"threshold={j2_threshold:.3f}"
+                    )
+
+                    record_current(f"threshold_{trigger_joint}", currents)
+                    result_reason = "current_threshold"
+                    stop_motion()
+
+                    retry_target_pose = (
+                        move_to_retry_recognition_pose()
+                    )
+
+                    return {
+                        "ok": False,
+                        "reason": "current_threshold",
+
+                        # どの関節で止まったか
+                        "trigger_joint": trigger_joint,
+
+                        # J1
+                        "j1_current": float(
+                            j1_current
+                        ),
+                        "j1_current_abs": float(
+                            j1_current_abs
+                        ),
+                        "max_j1_current_abs": float(
+                            max_j1_current_abs
+                        ),
+
+                        # J2
+                        "j2_current": float(
+                            j2_current
+                        ),
+                        "j2_current_abs": float(
+                            j2_current_abs
+                        ),
+                        "max_j2_current_abs": float(
+                            max_j2_current_abs
+                        ),
+
+                        "retry_target_pose": (
+                            retry_target_pose
+                        ),
+                        "retry_target_x_mm": float(
+                            retry_target_pose[0]
+                        ),
+                    }
+
+                # ==================================================
+                # 動作完了確認
+                # ==================================================
+                moving_result = (
+                    arm.get_is_moving()
                 )
 
-                stop_motion()
-
-                retry_target_pose = (
-                    move_to_retry_recognition_pose()
-                )
-
-                return {
-                    "ok": False,
-                    "reason": "current_threshold",
-
-                    # どの関節で止まったか
-                    "trigger_joint": trigger_joint,
-
-                    # J1
-                    "j1_current": float(
-                        j1_current
-                    ),
-                    "j1_current_abs": float(
-                        j1_current_abs
-                    ),
-                    "max_j1_current_abs": float(
-                        max_j1_current_abs
-                    ),
-
-                    # J2
-                    "j2_current": float(
-                        j2_current
-                    ),
-                    "j2_current_abs": float(
-                        j2_current_abs
-                    ),
-                    "max_j2_current_abs": float(
-                        max_j2_current_abs
-                    ),
-
-                    "retry_target_pose": (
-                        retry_target_pose
-                    ),
-                    "retry_target_x_mm": float(
-                        retry_target_pose[0]
-                    ),
-                }
-
-            # ==================================================
-            # 動作完了確認
-            # ==================================================
-            moving_result = (
-                arm.get_is_moving()
-            )
-
-            if isinstance(
-                moving_result,
-                bool,
-            ):
-                moving = (
-                    moving_result
-                )
-
-            elif (
-                isinstance(
+                if isinstance(
                     moving_result,
-                    (tuple, list),
+                    bool,
+                ):
+                    moving = (
+                        moving_result
+                    )
+
+                elif (
+                    isinstance(
+                        moving_result,
+                        (tuple, list),
+                    )
+                    and len(
+                        moving_result
+                    ) >= 2
+                ):
+                    check_result(
+                        "get_is_moving",
+                        moving_result,
+                    )
+
+                    moving = bool(
+                        moving_result[1]
+                    )
+
+                else:
+                    moving = None
+
+                if moving is True:
+                    moving_detected = True
+
+                if (
+                    moving_detected
+                    and moving is False
+                ):
+                    result_reason = "completed"
+                    record_current("motion_completed", moving=False)
+                    return {
+                        "ok": True,
+                        "reason": "completed",
+                        "max_j1_current_abs": float(
+                            max_j1_current_abs
+                        ),
+                        "max_j2_current_abs": float(
+                            max_j2_current_abs
+                        ),
+                    }
+
+                # 短い移動でmoving=Trueを
+                # 取り逃した場合
+                if (
+                    elapsed >= 1.0
+                    and not moving_detected
+                    and moving is False
+                ):
+                    result_reason = "completed"
+                    record_current("motion_completed", moving=False)
+                    return {
+                        "ok": True,
+                        "reason": "completed",
+                        "max_j1_current_abs": float(
+                            max_j1_current_abs
+                        ),
+                        "max_j2_current_abs": float(
+                            max_j2_current_abs
+                        ),
+                    }
+
+                if elapsed >= timeout:
+                    result_reason = "timeout"
+                    record_current("timeout")
+                    stop_motion()
+
+                    return {
+                        "ok": False,
+                        "reason": "timeout",
+                        "max_j1_current_abs": float(
+                            max_j1_current_abs
+                        ),
+                        "max_j2_current_abs": float(
+                            max_j2_current_abs
+                        ),
+                    }
+
+                time.sleep(
+                    sample_interval
                 )
-                and len(
-                    moving_result
-                ) >= 2
-            ):
-                check_result(
-                    "get_is_moving",
-                    moving_result,
-                )
-
-                moving = bool(
-                    moving_result[1]
-                )
-
-            else:
-                moving = None
-
-            if moving is True:
-                moving_detected = True
-
-            if (
-                moving_detected
-                and moving is False
-            ):
-                return {
-                    "ok": True,
-                    "reason": "completed",
-                    "max_j1_current_abs": float(
-                        max_j1_current_abs
-                    ),
-                    "max_j2_current_abs": float(
-                        max_j2_current_abs
-                    ),
-                }
-
-            # 短い移動でmoving=Trueを
-            # 取り逃した場合
-            if (
-                elapsed >= 1.0
-                and not moving_detected
-                and moving is False
-            ):
-                return {
-                    "ok": True,
-                    "reason": "completed",
-                    "max_j1_current_abs": float(
-                        max_j1_current_abs
-                    ),
-                    "max_j2_current_abs": float(
-                        max_j2_current_abs
-                    ),
-                }
-
-            if elapsed >= timeout:
-
-                stop_motion()
-
-                return {
-                    "ok": False,
-                    "reason": "timeout",
-                    "max_j1_current_abs": float(
-                        max_j1_current_abs
-                    ),
-                    "max_j2_current_abs": float(
-                        max_j2_current_abs
-                    ),
-                }
-
-            time.sleep(
-                sample_interval
-            )
+        except BaseException as exc:
+            result_reason = "exception"
+            result_detail = f"{type(exc).__name__}: {exc}"
+            record_current("exception")
+            raise
+        finally:
+            try:
+                save_current_log()
+            except Exception as exc:
+                # Logging failure must not mask the original motion exception.
+                print(f"[CURRENT LOG ERROR] {type(exc).__name__}: {exc}")
 
     def moveL_to_storage_pose(self,
                                 dy: float,
@@ -2734,9 +2790,9 @@ class XArm7:
         # 入庫専用キャリブレーション
         # 最初は全部0で実機実験
         # ==================================================
-        x_offset_mm = -1.0
+        x_offset_mm = 0.0
         y_offset_mm = 0.0
-        z_offset_mm = 8.0
+        z_offset_mm = 12.0
         calib_rad = 0.0
 
         # ==================================================

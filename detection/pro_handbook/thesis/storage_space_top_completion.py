@@ -8,6 +8,7 @@ from contextlib import contextmanager
 import cv2
 import numpy as np
 import offline_100test_storage_space_sam3 as recognition
+from storage.front_edge_roi import roi_mask as exact_roi_mask
 from detection.pro_handbook.sam_py_demo import Storage_SAM3 as geometry
 
 
@@ -61,6 +62,7 @@ def complete_component(seed, roi, left_mask, right_mask, fits, protected):
         lo=max(x1,int(round(a))+1);hi=min(x2,int(round(b)))
         if hi<=lo or hi-lo>width_limit:continue
         proposal[y,lo:hi]=True
+    proposal &= exact_roi_mask(roi, seed.shape)
     proposal &= ~np.asarray(protected,bool)
     # Stay connected to this same seed; a fully blocked row cannot be jumped.
     count,labels=cv2.connectedComponents((seed|proposal).astype(np.uint8),connectivity=8)
@@ -144,6 +146,9 @@ def validation_completion(extension_cache, original_spines, bookends, held_indic
     def safe_post(selected_mask,*args,**kwargs):
         mask,info=original_builder(selected_mask,*args,**kwargs)
         old=np.asarray(selected_mask,bool)
+        roi=extension_cache.get('roi')
+        if roi is not None:
+            mask &= exact_roi_mask(roi, old.shape)|old
         blocked=cache.get('physical_obstacles',protected)
         removed=mask&~old&blocked
         mask=mask&~removed

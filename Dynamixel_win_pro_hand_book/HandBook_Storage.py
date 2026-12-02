@@ -49,6 +49,8 @@ SP_ROT_BL = cfg.pos.spacer_rot.backlash
 SP_LIN_BACK = cfg.pos.spacer_lin.back
 SP_LIN_KEEP = -1 * cfg.pos.spacer_lin.keep
 SP_LIN_FRONT = SP_LIN_BACK - cfg.pos.spacer_lin.range
+# 伸長前の実測位置を同一Worker内で保持する。
+SP_LIN_EXPAND_START_POS: int | None = None
 # Experimental partial expansion for image-left tilt = real-world RIGHT book
 # tilt.  The measured maximum stroke is approximately 240 mm for 160000 step,
 # so 20000 step is approximately 30 mm; this is not a precision calibration.
@@ -494,7 +496,7 @@ def home_sp_lin_stop_test(
                 pwm_avg = sum(pwm_history) / 10
 
                 # PWM平均の確認
-                if pwm_avg >= 740:
+                if pwm_avg >= 730:
                     print(
                         f"[SP_LIN PWM STOP REQUEST] "
                         f"pos={pos}, vel={vel}, "
@@ -578,172 +580,87 @@ def home_sp_lin_stop_test(
 # ============================================================
 # Spacer linear axis
 # ============================================================
+def _expand_sp_lin_relative(
+    dxl: Dynamixel,
+    steps: int,
+    asynchronous: bool,
+    timeout_sec: float,
+    label: str,
+):
+    global SP_LIN_EXPAND_START_POS
+    _check_sp_lin_abort()
+    if SP_LIN_EXPAND_START_POS is not None:
+        raise RuntimeError("Previous SP_LIN cycle not completed")
+    if steps <= 0:
+        raise ValueError(f"Invalid extension steps: {steps}")
+
+    try:
+        _dxl_retry(
+            "enable_torque(expand_sp_lin_relative)",
+            lambda: dxl.enable_torque(SP_LIN_ID),
+            dxl=dxl,
+        )
+        time.sleep(0.1)
+        current_pos = int(_dxl_retry(
+            "read_position(expand_sp_lin_relative)",
+            lambda: dxl.read_position(SP_LIN_ID),
+            dxl=dxl,
+        ))
+        target_pos = current_pos - steps
+        # 指令失敗時にも基準を消さず、再伸長を防止する。
+        SP_LIN_EXPAND_START_POS = current_pos
+        print(
+            f"[{label}] current={current_pos}, delta={-steps}, "
+            f"target={target_pos}, return_target={current_pos}"
+        )
+        with _DXL_IO_LOCK:
+            _check_sp_lin_abort()
+            dxl.write_position(SP_LIN_ID, target_pos)
+
+        if asynchronous:
+            print(f"[{label}] command sent asynchronously")
+            return True
+
+        position = _wait_position(
+            dxl, SP_LIN_ID, target_pos,
+            label=label, timeout_sec=timeout_sec,
+            print_interval_sec=0.5,
+        )
+        _safe_disable_torque(
+            dxl, SP_LIN_ID, label="disable_torque(expand_sp_lin_relative)"
+        )
+        print(f"[{label}] done: current={position}")
+        return True
+    except Exception:
+        _safe_disable_torque(
+            dxl, SP_LIN_ID, label="disable_torque(expand_sp_lin_relative_error)"
+        )
+        raise
+
+
 def expand_sp_lin(
     dxl: Dynamixel,
     asynchronous: bool = False,
-    timeout_sec: float = 15.0,
+    timeout_sec: float = 25.0,
 ):
-    """スペーサ直動軸をSP_LIN_FRONTまで伸ばす。"""
-    print(
-        f"[SP_LIN EXPAND] target={SP_LIN_FRONT}"
+    """現在位置を基準に通常伸長する。"""
+    return _expand_sp_lin_relative(
+        dxl, int(cfg.pos.spacer_lin.range), asynchronous,
+        timeout_sec, "SP_LIN EXPAND",
     )
-
-    _dxl_retry(
-        "enable_torque(expand_sp_lin)",
-        lambda: dxl.enable_torque(SP_LIN_ID),
-        dxl=dxl,
-    )
-
-    time.sleep(0.1)
-
-    # 現在位置を取得
-    current_pos = int(_dxl_retry(
-        "read_position(expand_sp_lin_before)",
-        lambda: dxl.read_position(SP_LIN_ID),
-        dxl=dxl,
-    ))
-
-    # 現在位置から相対的に150000 step伸長（マイナス方向）
-    target_pos = current_pos - cfg.pos.spacer_lin.range
-
-    print(
-        f"[SP_LIN RELATIVE EXPAND] "
-        f"current={current_pos}, "
-        f"delta=-{cfg.pos.spacer_lin.range}, target={target_pos}"
-    )
-
-    _dxl_retry(
-        "write_position(expand_sp_lin)",
-        lambda: dxl.write_position(
-            SP_LIN_ID,
-            target_pos,
-        ),
-        dxl=dxl,
-    )
-
-    if asynchronous:
-        print("[SP_LIN EXPAND] command sent asynchronously")
-        return True
-
-    try:
-        position = _wait_position(
-            dxl,
-            SP_LIN_ID,
-            target_pos,
-            label="SP_LIN EXPAND",
-            timeout_sec=timeout_sec,
-            print_interval_sec=0.5,
-        )
-
-        print(
-            f"[SP_LIN EXPAND] done: current={position}"
-        )
-
-        _safe_disable_torque(
-            dxl,
-            SP_LIN_ID,
-            label="disable_torque(expand_sp_lin)",
-        )
-        return True
-
-    except Exception:
-        _safe_disable_torque(
-            dxl,
-            SP_LIN_ID,
-            label="disable_torque(expand_sp_lin_error)",
-        )
-        raise
 
 
 def expand_sp_lin_right_tilted(
     dxl: Dynamixel,
     asynchronous: bool = False,
-    timeout_sec: float = 15.0,
+    timeout_sec: float = 30.0,
 ):
-    """右傾斜用に現在位置から相対的に短く伸長する。"""
-
-    # YAMLから伸長量を取得
-    expand_steps = int(cfg.pos.spacer_lin.range)
-    reduction_steps = RIGHT_TILTED_SP_LIN_REDUCTION_STEPS
-
-    relative_steps = expand_steps - reduction_steps
-
-    if relative_steps <= 0:
-        raise ValueError(
-            f"Invalid right-tilted extension: "
-            f"range={expand_steps}, reduction={reduction_steps}"
-        )
-
-    # 現在位置を取得
-    current_pos = int(_dxl_retry(
-        "read_position(expand_sp_lin_right_tilted_before)",
-        lambda: dxl.read_position(SP_LIN_ID),
-        dxl=dxl,
-    ))
-
-    # 現在位置から相対的に伸長
-    target_pos = current_pos - relative_steps
-
-    print(
-        "[SP_LIN RIGHT-TILTED RELATIVE EXPAND] "
-        f"current={current_pos}, "
-        f"delta=-{relative_steps}, "
-        f"target={target_pos}"
+    """現在位置を基準に右傾斜用の伸長を行う。"""
+    steps = int(cfg.pos.spacer_lin.range) - RIGHT_TILTED_SP_LIN_REDUCTION_STEPS
+    return _expand_sp_lin_relative(
+        dxl, steps, asynchronous, timeout_sec,
+        "SP_LIN RIGHT-TILTED PARTIAL EXPAND",
     )
-
-    _dxl_retry(
-        "enable_torque(expand_sp_lin_right_tilted)",
-        lambda: dxl.enable_torque(SP_LIN_ID),
-        dxl=dxl,
-    )
-
-    time.sleep(0.1)
-
-    _dxl_retry(
-        "write_position(expand_sp_lin_right_tilted)",
-        lambda: dxl.write_position(
-            SP_LIN_ID,
-            target_pos,
-        ),
-        dxl=dxl,
-    )
-
-    if asynchronous:
-        print(
-            "[SP_LIN RIGHT-TILTED PARTIAL EXPAND] "
-            "command sent asynchronously"
-        )
-        return True
-
-    try:
-        position = _wait_position(
-            dxl,
-            SP_LIN_ID,
-            target_pos,
-            label="SP_LIN RIGHT-TILTED PARTIAL EXPAND",
-            timeout_sec=timeout_sec,
-            print_interval_sec=0.5,
-        )
-
-        print(
-            "[SP_LIN RIGHT-TILTED PARTIAL EXPAND] "
-            f"done: current={position}"
-        )
-
-        _safe_disable_torque(
-            dxl,
-            SP_LIN_ID,
-            label="disable_torque(expand_sp_lin_right_tilted)",
-        )
-        return True
-
-    except Exception:
-        _safe_disable_torque(
-            dxl,
-            SP_LIN_ID,
-            label="disable_torque(expand_sp_lin_right_tilted_error)",
-        )
-        raise
 
 
 def contract_sp_lin_1(
@@ -812,8 +729,12 @@ def contract_sp_lin_2(
     asynchronous: bool = False,
     timeout_sec: float = 15.0,
 ):
-    """1011方式でSP_LIN_BACKへ収縮し、絶対位置到達を確認する。"""
-    print(f"[SP_LIN BACK] start: target={SP_LIN_BACK}")
+    """伸長開始位置まで戻し、実際の伸長分を収縮する。"""
+    global SP_LIN_EXPAND_START_POS
+    if SP_LIN_EXPAND_START_POS is None:
+        raise RuntimeError("SP_LIN expand start position is unknown")
+    target_pos = int(SP_LIN_EXPAND_START_POS)
+    print(f"[SP_LIN BACK] start: target={target_pos}")
 
     _check_sp_lin_abort()
     _dxl_retry(
@@ -831,11 +752,17 @@ def contract_sp_lin_2(
             dxl=dxl,
         )
 
+        current_pos = int(current_pos)
+        delta = target_pos - current_pos
+        if delta < -int(POSITION_THRESHOLD) or delta > int(cfg.pos.spacer_lin.range) + int(POSITION_THRESHOLD):
+            raise RuntimeError(f"SP_LIN return displacement outside expected range: {delta}")
+        print(f"[SP_LIN RELATIVE BACK] current={current_pos}, delta={delta}, target={target_pos}")
+
         _log_sp_lin_position(
             "back_before_command",
             current_pos,
-            SP_LIN_BACK,
-            note="1011 absolute SP_LIN_BACK target",
+            target_pos,
+            note="relative return target",
         )
 
         print(
@@ -847,7 +774,7 @@ def contract_sp_lin_2(
             "write_position(contract_sp_lin_2)",
             lambda: dxl.write_position(
                 SP_LIN_ID,
-                SP_LIN_BACK,
+                target_pos,
             ),
             dxl=dxl,
         )
@@ -867,7 +794,7 @@ def contract_sp_lin_2(
         position = _wait_position(
             dxl,
             SP_LIN_ID,
-            SP_LIN_BACK,
+            target_pos,
             label="SP_LIN BACK",
             timeout_sec=timeout_sec,
             print_interval_sec=0.2,
@@ -876,28 +803,30 @@ def contract_sp_lin_2(
         _log_sp_lin_position(
             "back_reached_torque_on",
             position,
-            SP_LIN_BACK,
-            note="1011 absolute SP_LIN_BACK target reached",
+            target_pos,
+            note="relative return target reached",
         )
 
         print(
             f"[SP_LIN BACK] done: current={position}"
         )
 
-        _safe_disable_torque(
-            dxl,
-            SP_LIN_ID,
-            label="disable_torque(contract_sp_lin_2)",
-        )
-        position_error = abs(int(position) - int(SP_LIN_BACK))
+        with _DXL_IO_LOCK:
+            dxl.disable_torque(SP_LIN_ID)
+            if int(dxl.read_torque_enable(SP_LIN_ID)) != 0:
+                raise RuntimeError("SP_LIN torque OFF not verified")
+        _check_sp_lin_abort()
+        position_error = abs(int(position) - target_pos)
+        SP_LIN_EXPAND_START_POS = None
         return {
             "reason": "absolute_sp_lin_back_reached",
             "retraction_confirmed": True,
-            "target_position": int(SP_LIN_BACK),
+            "target_position": int(target_pos),
             "measured_position": int(position),
             "position_error": int(position_error),
             "position_tolerance": int(POSITION_THRESHOLD),
             "completion_method": "1011_absolute_position",
+            "target_source": "recorded_expansion_start",
         }
 
     except Exception:

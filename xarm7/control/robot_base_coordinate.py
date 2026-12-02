@@ -1,4 +1,6 @@
-from typing import Any, Protocol
+from __future__ import annotations
+
+from typing import Any, Protocol, TYPE_CHECKING
 import json
 from pathlib import Path
 
@@ -6,7 +8,8 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from .robot_helper import Transform
-from .xarm7 import XArm7
+if TYPE_CHECKING:
+    from .xarm7 import XArm7
 
 def _mm_to_m(x_mm: float) -> float:
     return float(x_mm) * 1e-3

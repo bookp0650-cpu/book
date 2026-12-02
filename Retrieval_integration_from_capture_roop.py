@@ -19,6 +19,7 @@ os.environ["BOOK_OCR_GPU_SAFE"] = "1"
 
 
 from xarm7.control.xarm7 import XArm7, CAPTURE_RIGHT
+from storage.config import STORAGE_CAPTURE_Z_OFFSET_MM
 
 from rs_d435i.get_book_position import GetBookSpinePosition
 
@@ -55,6 +56,11 @@ import signal
 import math
 import sys
 from xarm7.control.xarm_monitor import XArmMonitor, safe_motion
+from xarm7.control.tracking import ReachingBookTracker
+from xarm7.control.tracking import (
+    HANDEYE_JSON_PATH, HANDEYE_KEY_FOR_TCP_FROM_CAMERA,
+)
+from scipy.spatial.transform import Rotation
 from datetime import datetime
 from std_msgs.msg import Bool
 import yaml
@@ -81,6 +87,13 @@ CONFIG_PATH = "/home/book/pro_book_SAM3/pro_hand_book_python/Retrieval_integrati
 # J1電流閾値を検知した場合の最大試行回数（初回を含む）
 # 4回すべて失敗した場合は、その本を失敗扱いにして次の本へ進む。
 MAX_CURRENT_INSERT_ATTEMPTS = 4
+# Reprojection Y correction (mm) after reaching; verify physical sign on a free-space test.
+REPROJECTION_MAX_Y_CORRECTION_MM = 10.0  # Larger error => ABORT, never silently clip.
+REPROJECTION_MIN_CORRECTION_MM = 0.10
+REPROJECTION_Y_AXIS_MIN_ALIGNMENT = 0.35
+REPROJECTION_MOVE_VELOCITY_MM_S = 20.0
+REPROJECTION_MOVE_ACCELERATION_MM_S2 = 30.0
+
 EMPTY_GRASP_POSITION_MIN = 3200
 EMPTY_GRASP_POSITION_MAX = 3800
 LOG_HEADER = [
@@ -408,6 +421,62 @@ def hard_disconnect(arm):
     except Exception as e:
         print(f"disconnect failed: {e}")
         
+def _plan_tcp_reprojection_y_correction(measurement, roll_deg, tcp_pose):
+    """Derive signed robot-base Y correction from TCP/book reprojection.
+
+    Display image is rotated 180deg, hence display +u means camera -X.
+    A positive (TCP-display-u minus book-display-u) error requires moving the
+    TCP in camera +X. We map that camera axis to robot base Y using the same
+    handeye convention as robot_base_coordinate.py.
+
+    Requested magnitude is signed perpendicular gap / cos(book roll); the
+    handeye-derived camera-X Y sign determines the robot Y direction.
+    """
+    if measurement.get('measurement_type') != 'tcp_reprojection_to_tracked_book_parallel_gap':
+        raise RuntimeError('Reprojection measurement type mismatch; correction cancelled')
+    tcp = measurement.get('tcp_projection') or {}
+    if not tcp.get('valid'):
+        raise RuntimeError('TCP reprojection invalid; correction cancelled')
+    signed_gap = float(measurement['signed_mean_perpendicular_distance_mm'])
+    if not math.isfinite(signed_gap):
+        raise RuntimeError('Nonfinite signed reprojection error')
+    cos_roll = math.cos(math.radians(float(roll_deg)))
+    if not math.isfinite(cos_roll) or abs(cos_roll) < 0.5:
+        raise RuntimeError(f'Book roll={roll_deg:.2f} deg makes cos correction unsafe')
+    # The roll argument is the adjusted roll actually passed to reaching.
+    # It is NOT the raw PCA angle, which may exceed 90 degrees.
+    magnitude_signed_mm = signed_gap / abs(cos_roll)
+
+    pose = np.asarray(tcp_pose, np.float64).reshape(6)
+    if not np.all(np.isfinite(pose)):
+        raise RuntimeError('TCP pose is invalid')
+    data = json.loads(Path(HANDEYE_JSON_PATH).read_text(encoding='utf-8'))
+    T_tcp_from_camera = np.asarray(data[HANDEYE_KEY_FOR_TCP_FROM_CAMERA], np.float64)
+    if T_tcp_from_camera.shape != (4, 4) or not np.all(np.isfinite(T_tcp_from_camera)):
+        raise RuntimeError('Invalid handeye matrix for direction mapping')
+    R_base_from_tcp = Rotation.from_euler('xyz', pose[3:], degrees=False).as_matrix()
+    camera_x_base = R_base_from_tcp @ T_tcp_from_camera[:3, :3] @ np.array([1., 0., 0.])
+    y_projection = float(camera_x_base[1])
+    if abs(y_projection) < REPROJECTION_Y_AXIS_MIN_ALIGNMENT:
+        raise RuntimeError(f'Camera +X not aligned with robot Y (Y component={y_projection:.3f}); correction cancelled')
+
+    # Positive TCP-vs-book display gap -> move TCP in camera +X.
+    delta_y_mm = float(magnitude_signed_mm * (1 if y_projection > 0 else -1))
+    if abs(delta_y_mm) > REPROJECTION_MAX_Y_CORRECTION_MM:
+        raise RuntimeError(f'Reprojection correction {delta_y_mm:+.2f} mm exceeds {REPROJECTION_MAX_Y_CORRECTION_MM:.1f} mm limit')
+    return {
+        'signed_tcp_to_book_perpendicular_mm': signed_gap,
+        'reaching_adjusted_roll_deg': float(roll_deg),
+        'cos_reaching_adjusted_roll': cos_roll,
+        'signed_div_cos_mm': magnitude_signed_mm,
+        'camera_plus_x_in_robot_y': y_projection,
+        'delta_robot_y_mm': delta_y_mm,
+        'handeye_json': str(HANDEYE_JSON_PATH),
+        'source_measurement': 'tcp_reprojection_to_tracked_book_parallel_gap',
+        'note': 'Camera-X to robot-Y sign comes from handeye/TCP rotation; magnitude uses fixed assumed depth and book-roll cosine.'
+    }
+
+
 def main_sequence(
     config,
     book_name: str,
@@ -563,11 +632,6 @@ def main_sequence(
         # この本についてTCP補正は最初の1回だけ
         print("TCP調整開始")
 
-        safe_motion(
-            lambda: arm.moveL_tcp_z_offset(tcp_offset),
-            monitor,
-            "tcp_z_offset",
-        )
 
         time.sleep(1.0)
 
@@ -695,6 +759,7 @@ def main_sequence(
                 print(f"{end - start} sec.")
 
                 print("roll (deg) =", np.degrees(roll))
+                raw_pca_book_roll_deg = float(np.degrees(roll))  # diagnostic only; not used in correction
 
                 if np.degrees(roll) > 90.0:
                     roll = -(roll - np.radians(90.0))
@@ -702,6 +767,8 @@ def main_sequence(
                     roll = -(roll + np.radians(90.0))
                 else:
                     roll = 0.0
+
+                recognized_book_roll_deg = float(np.degrees(roll))  # use THE SAME roll as reaching
 
                 out = {
                     "adjusted_roll_rad": _require_float(roll, "roll"),
@@ -752,31 +819,123 @@ def main_sequence(
                     dtype=np.float64,
                 ).reshape(3).copy()
                 
-                safe_motion(
-                    lambda: arm.move_to_target_xyz_and_roll(
-                        p_robot_mm=p_robot_mm,
-                        d_roll_rad=_require_float(roll, "roll"),
-                        side=side,
-                    ),
-                    monitor,
-                    "insertz_before",
+                # ================== SAM3 -> RealSense tracking ==================
+                # tracking.py reads the original SAM3 RGB, candidate NPZ masks
+                # and the final.png target marker directly from shot_dir.
+                # Tracking is diagnostic ONLY; no position correction is applied.
+                tracker = None
+                try:
+                    tracker = ReachingBookTracker(shot_dir=shot_dir).start()
+                    print(f"[TRACK] started: {shot_dir / 'tracking'}")
+                except Exception as tracking_exc:
+                    print(f"[TRACK ERROR] cannot start: {tracking_exc}")
+                    # For this tracking-validation experiment, never execute
+                    # reaching if the selected book's tracking did not start.
+                    raise RuntimeError(
+                        'Tracking initialization failed; reaching was cancelled'
+                    ) from tracking_exc
+
+                # トラッキング開始後はEnterを待たず、自動でリーチングへ進む。
+                print('[REACHING] 自動開始 → 計測 → TCP再投影Y補正')
+
+                try:
+                    safe_motion(
+                        lambda: arm.move_to_target_xyz_and_roll(
+                            p_robot_mm=p_robot_mm,
+                            d_roll_rad=_require_float(roll, 'roll'),
+                            side=side,
+                        ),
+                        monitor,
+                        'insertz_before',
+                    )
+
+                    reaching_pose = arm.get_tcp_pose(is_radian=True)
+                    reaching_y_mm = float(reaching_pose[1])
+
+                    HandBook_retrieval.open_until_width(
+                        HandMotors_retrieval,
+                        book_width,
+                        gravity=False,
+                    )
+                finally:
+                    # Always save the final frame before the insertion input,
+                    # including when reaching or gripper action raises.
+                    if tracker is not None:
+                        tracking_result = tracker.stop()
+                        print(f'[TRACK] result: {tracking_result}')
+                        # Do not allow an unmeasured or invalid tracking result into insertion.
+                        measurement = tracking_result.get('reference_measurement') or {}
+                        if measurement.get('mean_absolute_perpendicular_distance_mm') is None:
+                            raise RuntimeError(
+                                '[TRACK MEASURE] measurement failed; insertion cancelled: '
+                                + str(measurement.get('error', tracking_result.get('error'))))
+                        print('[TRACK MEASURE] TCP reprojection signed gap: '
+                              f'{measurement["signed_mean_perpendicular_distance_mm"]:+.2f} mm')
+
+                # After reaching and hand opening, correct Y before insertion.
+                # Keep the same TCP orientation and X/Z; move only robot-base Y.
+                correction_pose_before = np.asarray(arm.get_tcp_pose(is_radian=True), dtype=np.float64).reshape(6)
+                correction = _plan_tcp_reprojection_y_correction(
+                    measurement, recognized_book_roll_deg, correction_pose_before
+                )
+                planned_dy = float(correction['delta_robot_y_mm'])
+                correction['pose_before_mm_rad'] = correction_pose_before.tolist()
+                correction['status'] = 'planned'
+                correction_log_path = shot_dir / 'tracking' / 'reprojection_y_correction.json'
+                correction_log_path.write_text(
+                    json.dumps(correction, ensure_ascii=False, indent=2), encoding='utf-8'
+                )
+                print(f'[REPROJECTION CORRECTION] TCP-book gap={correction["signed_tcp_to_book_perpendicular_mm"]:+.2f} mm, '
+                      f'raw_PCA_roll={raw_pca_book_roll_deg:.2f} deg, '
+                      f'reaching_roll={recognized_book_roll_deg:.2f} deg, '
+                      f'gap/cos={correction["signed_div_cos_mm"]:+.2f} mm, '
+                      f'base-Y correction={planned_dy:+.2f} mm')
+
+                # Operator confirms the signed Y correction BEFORE commanding motion.
+                input(
+                    f"【補正前確認】予定Y補正量: {planned_dy:+.2f} mm。Enter: 位置ずれ補正 / "
+                    "Ctrl+D: この本をスキップして撮影姿勢へ戻る / "
+                    "Ctrl+C: 終了\n"
                 )
 
-                reaching_pose = arm.get_tcp_pose(
-                    is_radian=True
-                )
-                reaching_y_mm = float(
-                    reaching_pose[1]
-                )
-
-                HandBook_retrieval.open_until_width(
-                    HandMotors_retrieval,
-                    book_width,
-                    gravity=False,
-                )
+                if abs(planned_dy) >= REPROJECTION_MIN_CORRECTION_MM:
+                    target_pose = correction_pose_before.copy()
+                    target_pose[1] += planned_dy
+                    try:
+                        safe_motion(
+                            lambda: arm._moveL(
+                                target_pose.tolist(),
+                                velocity=REPROJECTION_MOVE_VELOCITY_MM_S,
+                                acceleration=REPROJECTION_MOVE_ACCELERATION_MM_S2,
+                                asynchronous=False,
+                            ),
+                            monitor,
+                            'tcp_reprojection_y_correction',
+                        )
+                        corrected_pose = np.asarray(arm.get_tcp_pose(is_radian=True), dtype=np.float64).reshape(6)
+                        correction['pose_after_mm_rad'] = corrected_pose.tolist()
+                        correction['actual_delta_robot_y_mm'] = float(corrected_pose[1] - correction_pose_before[1])
+                        if abs(corrected_pose[1] - target_pose[1]) > 1.5:
+                            raise RuntimeError(f'Y correction target mismatch: {corrected_pose[1] - target_pose[1]:+.2f} mm')
+                        correction['status'] = 'completed'
+                        reaching_y_mm = float(corrected_pose[1])
+                    except Exception as correction_exc:
+                        correction['status'] = 'failed'
+                        correction['error'] = str(correction_exc)
+                        raise
+                    finally:
+                        correction_log_path.write_text(
+                            json.dumps(correction, ensure_ascii=False, indent=2), encoding='utf-8'
+                        )
+                else:
+                    correction['status'] = 'skipped_below_threshold'
+                    correction_log_path.write_text(
+                        json.dumps(correction, ensure_ascii=False, indent=2), encoding='utf-8'
+                    )
+                    print('[REPROJECTION CORRECTION] below minimum correction; no motion')
 
                 input(
-                    "位置ずれ測定後 Enter: 挿入 / "
+                    "【挿入前確認】Y補正完了。Enter: 挿入 / "
                     "Ctrl+D: この本をスキップして撮影姿勢へ戻る / "
                     "Ctrl+C: 終了\n"
                 )
@@ -1242,13 +1401,13 @@ def main():
     print("撮影姿勢への移動完了後、自動で認識を開始します。")
     print("========================================")
 
-    print("[CAPTURE START] moveJ_to_capture_right")
-    ret = arm.moveJ_to_capture_right(
+    print("[CAPTURE START] moveJ_to_capture_right_strage")
+    ret = arm.moveJ_to_capture_right_strage(
         asynchronous=False
     )
     print(
         "[CAPTURE START] "
-        f"moveJ_to_capture_right ret={ret}"
+        f"moveJ_to_capture_right_strage ret={ret}"
     )
 
     if ret != 0:
@@ -1256,7 +1415,12 @@ def main():
             "撮影姿勢への移動に失敗しました: "
             f"ret={ret}"
         )
-    ret = arm.moveL_z_offset(-70.0, asynchronous=False)
+    # 入庫ROCと共通のZ補正は初回だけ適用する。
+    # 補正後のTCPを保存し、ループ中はその絶対姿勢へ復帰する。
+    ret = arm.moveL_z_offset(
+        z_offset=STORAGE_CAPTURE_Z_OFFSET_MM,
+        asynchronous=False,
+    )
     if ret != 0:
         raise RuntimeError(f"Z下降失敗: ret={ret}")
 

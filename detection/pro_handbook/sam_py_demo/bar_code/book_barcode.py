@@ -192,30 +192,29 @@ def run_barcode_ocr_once(
 def get_barcode_motion_params(
     lift_height_mm: float,
 ):
-    """
-    リフトが高いほど、
-    バーコード姿勢変更とMoveLを速くする。
-    """
+    h = max(0.0, float(lift_height_mm))
 
-    h = float(lift_height_mm)
+    if h < 500.0:
+        # 500mm未満：従来の比例式
+        ratio = h / 1100.0
 
-    if h >= 400.0:
-        switch_velocity = 1.0
-        switch_acceleration = 2.0
+        switch_velocity = 0.5 + (2.0 - 0.5) * ratio
+        switch_acceleration = 1.0 + (4.0 - 1.0) * ratio
 
-        movel_velocity = 220.0
-        movel_acceleration = 220.0
+        movel_velocity = 180.0 + (440.0 - 180.0) * ratio
+        movel_acceleration = 180.0 + (440.0 - 180.0) * ratio
 
     else:
-        switch_velocity = 0.50
-        switch_acceleration = 1.00
+        # 500mm以上：高速設定で一定
+        switch_velocity = 4.0
+        switch_acceleration = 4.0
 
-        movel_velocity = 180.0
-        movel_acceleration = 180.0
+        movel_velocity = 440.0
+        movel_acceleration = 440.0
 
     print(
         "[BARCODE MOTION PARAM] "
-        f"lift_height={h:.1f} mm, "
+        f"height={h:.1f} mm, "
         f"switch_vel={switch_velocity:.2f}, "
         f"switch_acc={switch_acceleration:.2f}, "
         f"movel_vel={movel_velocity:.1f}, "
@@ -228,8 +227,6 @@ def get_barcode_motion_params(
         movel_velocity,
         movel_acceleration,
     )
-
-
 
 def decoded_to_dict_safe(d) -> dict:
     """barcode SDKのdecoded要素を、安全にJSON化できるdictへ変換する"""
@@ -1105,6 +1102,9 @@ def find_book_by_isbn(
 
     return matches[0]
 
+    
+class BarcodeNotFoundError(RuntimeError):
+    pass
 
 def identify_book_isbn_at_current_pose(
     books_master,
@@ -1378,7 +1378,7 @@ def identify_book_isbn_at_current_pose(
 
 
         if len(found) == 0:
-            raise RuntimeError(
+            raise BarcodeNotFoundError(
                 "PP-OCRv5でもJSON内ISBNを"
                 "特定できませんでした"
             )

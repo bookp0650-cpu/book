@@ -9,6 +9,7 @@ from contextlib import contextmanager
 import cv2
 import numpy as np
 import offline_100test_storage_space_sam3 as recognition
+from storage.front_edge_roi import roi_mask as exact_roi_mask
 
 MAX_EXTENSION_HEIGHT_RATIO = 0.25
 MAX_SIDE_ANGLE_DIFFERENCE_DEG = 10.0
@@ -113,8 +114,7 @@ def extend_one(mask, roi):
         side_endpoints.append([int(support_rows.min()), int(support_rows.max())])
     log["side_supported_y_ranges_left_right"] = side_endpoints
     directions = []
-    roi_mask = np.zeros(original.shape, bool)
-    roi_mask[y1:y2, x1:x2] = True
+    roi_mask = exact_roi_mask(roi, original.shape)
     max_length = MAX_EXTENSION_HEIGHT_RATIO * min(height, y2-y1)
     for direction in ["top", "bottom"]:
         target = y1 if direction == "top" else y2 - 1

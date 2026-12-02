@@ -67,7 +67,7 @@ def run_capture_and_pca_offline_sam3_refined_sam2_width(
         query,
         shot_dir,
         sam_device=sam_device,
-        mode="refine_only",
+        mode="refine_only",  #"refine_and_median_flatten",
         intr=intr,
         depth_scale=depth_scale,
         depth_merge_tolerance_raw=depth_merge_tolerance_raw,
@@ -84,7 +84,7 @@ def run_capture_and_pca_offline_sam3_refined_sam2_width(
     if mask is None or rgb is None:
         raise FileNotFoundError("refined mask or RGB output is missing")
     depth = np.load(
-        shot_dir / "refine_only_median_depth_filter_depth_masked.npy",
+        shot_dir / "refine_only_median_depth_filter_depth_masked.npy",#"target_mask_depth_flattened.npy",
         allow_pickle=False,
     )
     points = _read_ply_xyz(pca_path)

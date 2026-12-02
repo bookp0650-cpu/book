@@ -465,6 +465,7 @@ def recognize_storage_space(
     allow_missing_selected_space: bool = False,
     timing_sink: dict[str, float] | None = None,
     recognition_profile: str | None = None,
+    roi_boundary_mode: str = "front_edge_parallel_v2",
     enod_geometry_kwargs: dict[str, Any] | None = None,
 ) -> tuple[
     storage_recognition.StorageRecognitionResult,
@@ -472,9 +473,11 @@ def recognize_storage_space(
     InstanceSet,
     dict[str, Any],
 ]:
-    """Normal recognition defaults to E_noD; missing-space ROC keeps compatibility."""
+    """Normal recognition uses E_noD and the official front-edge ROI by default."""
     if recognition_profile is None:
-        recognition_profile = "legacy" if allow_missing_selected_space else "E_noD"
+        recognition_profile = "E_noD"
+    if roi_boundary_mode != "vertical" and recognition_profile != "E_noD":
+        raise ValueError("front_edge_parallel ROI requires E_noD recognition")
     image = np.asarray(rgb)
     if image.ndim != 3 or image.shape[2] != 3 or image.dtype != np.uint8:
         raise ValueError(
@@ -665,7 +668,8 @@ def recognize_storage_space(
         from storage.enod import recognize as recognize_enod
         result = recognize_enod(image, depth_u16, intr, depth_scale,
             spine_instances, end_instances, space_candidate_held_indices,
-            inference_metadata, enod_geometry_kwargs or storage_geometry_run_kwargs())
+            inference_metadata, enod_geometry_kwargs or storage_geometry_run_kwargs(),
+            roi_boundary_mode=roi_boundary_mode)
         inference_metadata["enod_profile"] = result._enod_profile
     elif recognition_profile == "legacy":
         result = storage_recognition.recognize_storage_space(
@@ -1119,7 +1123,7 @@ def _replace_selected_space_mask_and_metadata(
             "override_correspondence": correspondence,
         }
     )
-    return replace(
+    updated = replace(
         recognition,
         spaces=spaces,
         final_labels=labels,
@@ -1127,6 +1131,11 @@ def _replace_selected_space_mask_and_metadata(
         final_space_selection=final_selection,
         selected_space_mask=override.copy(),
     )
+    # dataclasses.replace does not carry the E_noD provenance attached to the
+    # frozen recognition object.  Keep only this non-algorithm metadata here.
+    if hasattr(recognition, "_enod_profile"):
+        updated._enod_profile = recognition._enod_profile
+    return updated
 
 
 def _fit_mask_boundary_x_per_y(
@@ -1664,28 +1673,9 @@ def apply_selected_triangular_space_mask_correction(
         "selected_space_mask_before",
         "selected_space_mask_after",
     ]
-    final_overlay = image_rgb.copy()
-    final_color = np.asarray(
-        storage_recognition.FINAL_SPACE_COLOR_RGB,
-        dtype=np.float32,
+    final_overlay = storage_recognition.render_final_space_overlay(
+        image_rgb, corrected_mask, (target_x, target_y)
     )
-    final_overlay[corrected_mask] = (
-        (1.0 - storage_recognition.SPACE_ALPHA)
-        * final_overlay[corrected_mask].astype(np.float32)
-        + storage_recognition.SPACE_ALPHA * final_color
-    ).astype(np.uint8)
-    roi_value = updated.get("roi")
-    if roi_value is not None and len(roi_value) == 4:
-        roi_x0, roi_y0, roi_x1, roi_y1 = (
-            int(value) for value in roi_value
-        )
-        cv2.rectangle(
-            final_overlay,
-            (roi_x0, roi_y0),
-            (roi_x1 - 1, roi_y1 - 1),
-            tuple(int(value) for value in storage_recognition.ROI_COLOR_RGB),
-            2,
-        )
     storage_recognition.save_png(
         shot_dir / "final_space_overlay.png",
         final_overlay,
@@ -1841,6 +1831,12 @@ def _save_geometry_debug(
     line_p1: tuple[int, int],
     target_px: tuple[int, int],
 ) -> dict[str, str]:
+    storage_recognition.save_png(
+        output_dir / "final_space_overlay.png",
+        storage_recognition.render_final_space_overlay(
+            rgb, recognition.selected_space_mask, target_px
+        ),
+    )
     base = storage_recognition.draw_selected_space(
         rgb,
         recognition.selected_space,
@@ -2038,6 +2034,10 @@ def calculate_depth_ref_from_roi(
         & (roi_depth_m > DEPTH_REF_MIN_M)
         & (roi_depth_m < DEPTH_REF_MAX_M)
     )
+    from storage.front_edge_roi import SlantedROI
+    if isinstance(roi, SlantedROI):
+        # The bbox is a scan extent; Depth statistics must use the exact ROI.
+        valid &= roi.mask()[y1:y2, x1:x2]
     valid_depth_m = roi_depth_m[valid]
     valid_pixel_count = int(valid_depth_m.size)
     if valid_pixel_count == 0:
@@ -2870,6 +2870,7 @@ def run_from_rgbd(
     selected_space_mask_override_require_correspondence: bool = False,
     selected_space_mask_override_expected_space_id: int | None = None,
     recognition_profile: str | None = None,
+    roi_boundary_mode: str = "front_edge_parallel_v2",
 ) -> tuple[float, np.ndarray, dict[str, Any]]:
     """Offline-safe entry point for one already captured and aligned RGB-D set."""
     if recognition_profile is None:
@@ -2881,6 +2882,11 @@ def run_from_rgbd(
         )
     if recognition_profile not in {"legacy", "E_noD"}:
         raise ValueError(f"Unsupported storage recognition profile: {recognition_profile}")
+    if roi_boundary_mode not in {"vertical", "front_edge_parallel", "front_edge_parallel_v2"}:
+        raise ValueError(f"Unsupported ROI boundary mode: {roi_boundary_mode}")
+    if (roi_boundary_mode != "vertical" and recognition_profile != "E_noD"
+            and precomputed_recognition is None):
+        raise ValueError("front_edge_parallel ROI requires E_noD recognition for fresh recognition")
     geometry_values = dict(locals())
     enod_geometry_kwargs = {key: geometry_values[key] for key in storage_geometry_run_kwargs()}
     enod_geometry_kwargs["delta_depth_m"] = delta_depth_m
@@ -2893,7 +2899,8 @@ def run_from_rgbd(
         inference = dict(precomputed_inference_metadata)
         held = inference.get("held_book_application_policy", {}).get("space_candidate_blocked_spine_indices", [])
         precomputed_recognition = recognize_enod(rgb, depth_u16, intr, depth_scale,
-            spine_instances, end_instances, held, inference, enod_geometry_kwargs)
+            spine_instances, end_instances, held, inference, enod_geometry_kwargs,
+            roi_boundary_mode=roi_boundary_mode)
         inference["enod_profile"] = precomputed_recognition._enod_profile
         inference["held_book_occlusion"] = precomputed_recognition.held_book_occlusion_metadata
         precomputed_inference_metadata = inference
@@ -2976,6 +2983,7 @@ def run_from_rgbd(
                     ),
                     timing_sink=timings,
                     recognition_profile=recognition_profile,
+                    roi_boundary_mode=roi_boundary_mode,
                     enod_geometry_kwargs=enod_geometry_kwargs,
                 )
             else:
@@ -3318,6 +3326,7 @@ def run_capture_and_pca_depth_space(
         STORAGE_GEOMETRY_COORDINATE_TRANSFORM_METHOD
     ),
     recognition_profile: str = "E_noD",
+    roi_boundary_mode: str | None = None,
     held_book_detection_enabled: bool = True,
     held_book_effects_for_space_candidates: bool = True,
     held_book_effects_for_ransac: bool = True,
@@ -3383,6 +3392,13 @@ def run_capture_and_pca_depth_space(
             shot_dir=shot_dir,
             runtime=sam3_runtime,
             recognition_profile=recognition_profile,
+            # Historical legacy capture experiments do not have front-edge
+            # ROI support.  Ordinary E_noD capture uses the official mode.
+            roi_boundary_mode=(
+                roi_boundary_mode if roi_boundary_mode is not None
+                else "vertical" if recognition_profile == "legacy"
+                else "front_edge_parallel_v2"
+            ),
             apply_legacy_depth_ignore=apply_legacy_depth_ignore,
             held_book_config=held_book_config,
             held_book_effects_for_space_candidates=(

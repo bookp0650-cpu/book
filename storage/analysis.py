@@ -505,7 +505,7 @@ def evaluate_physical_bottom_narrowing_rule(
             RECTANGULAR_BOTTLENECK_PERCENTILE
         ),
         "held_book_width_mm": held_book,
-        "held_book_width_source": "TEST_BOOK_WIDTH_MM",
+        "held_book_width_source": "function_argument",
         "physical_width_trend_tolerance_mm": trend_tolerance,
         "bottom_narrowing": bottom_narrowing,
         "bottom_narrowing_width_reject": reject,

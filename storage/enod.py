@@ -18,6 +18,7 @@ from detection.pro_handbook.thesis import storage_spine_axis_extension as extens
 from detection.pro_handbook.thesis import storage_space_top_completion as completion
 from detection.pro_handbook.thesis import storage_spine_boundary_components as boundary
 from detection.pro_handbook.sam_py_demo.book_mask_postprocess import postprocess_selected_mask
+from storage.front_edge_roi import SlantedROI, build_slanted_roi
 
 ORIGINAL_SELECTOR=vertex.select_bookend_vertex
 
@@ -119,7 +120,8 @@ def upper_reach(check,metadata):
                   sweep_baseline_required_y_px=initial['storage_space_upper_reach_required_y_px'])
     return result
 
-def _engine(rgb,spine,ends,held,*,improvements,enable_completion):
+def _engine(rgb,spine,ends,held,*,improvements,enable_completion,
+            roi_boundary_mode='front_edge_parallel_v2',depth=None,depth_scale=None):
     # cv2's candidate-label capture is private too; other jobs never see it.
     local_cv=SimpleNamespace(**vars(cv2))
     engine=_clone(recognition,cv2=local_cv)
@@ -127,7 +129,13 @@ def _engine(rgb,spine,ends,held,*,improvements,enable_completion):
     if improvements:
         local_vertex.select_bookend_vertex=lambda mask,spines,**kw:choose_vertex(mask,spines,method='C',**kw)
     local_roi=_clone(fallback,original=local_vertex)
-    engine.create_roi=lambda *args,**kwargs:local_roi.create_roi(*args,**kwargs,excluded=held)
+    def create_roi(*args,**kwargs):
+        roi,error,details=local_roi.create_roi(*args,**kwargs,excluded=held)
+        if roi_boundary_mode in ('front_edge_parallel','front_edge_parallel_v2') and roi is not None:
+            roi,details=build_slanted_roi(roi,details,
+                (args[2],args[3],args[1]),args[0],depth,depth_scale,mode=roi_boundary_mode)
+        return roi,error,details
+    engine.create_roi=create_roi
     local_extension=_clone(extension,recognition=engine)
     local_completion=_clone(completion,recognition=engine,cv2=local_cv,
         geometry=SimpleNamespace(build_corrected_triangular_space_mask=completion.geometry.build_corrected_triangular_space_mask))
@@ -141,6 +149,9 @@ def _engine(rgb,spine,ends,held,*,improvements,enable_completion):
                    held_book_occlusion_policy=recognition.HELD_BOOK_OCCLUSION_POLICY_ADJACENT_PAIRS)
         physical=np.any(ext.get('effective_masks',spine.masks),axis=0)|np.any(spine.masks,axis=0)|np.any(ends.masks,axis=0)
         result._enod_physical_obstacles=physical
+        # Retain the exact obstacle-extension output for offline diagnostics.
+        # This attribute is observational and is never read by recognition.
+        result._enod_effective_spine_masks=ext.get('effective_masks',spine.masks)
         result._enod_extension_logs=ext.get('logs',[])
         result._enod_boundary_components=[] if bc is None else bc.get('component_details',[])
         result._enod_corrections=[] if top is None else top.get('corrections',[])
@@ -151,7 +162,8 @@ def _completion_gate(rgb,depth,intr,depth_scale,spine,ends,held,inference,geomet
     from detection.pro_handbook.sam_py_demo import Storage_SAM3 as geometry
     from storage.planner import evaluate_storage_capture_candidate
     from storage.config import TEST_BOOK_WIDTH_MM
-    baseline=_engine(rgb,spine,ends,held,improvements=False,enable_completion=False)
+    baseline=_engine(rgb,spine,ends,held,improvements=False,enable_completion=False,
+                     roi_boundary_mode='vertical')
     info={'source':'computed_from_current_RGBD_and_SAM_no_history','post_run':False}
     if baseline.selected_space_id is None:return True,{**info,'reason':'baseline_no_candidate'}
     try:
@@ -159,7 +171,8 @@ def _completion_gate(rgb,depth,intr,depth_scale,spine,ends,held,inference,geomet
             folder=Path(temp)
             result=geometry.run_from_rgbd(rgb,depth,intr,depth_scale,shot_dir=folder,
                 spine_instances=spine,end_instances=ends,precomputed_recognition=baseline,
-                precomputed_inference_metadata=inference,recognition_profile='legacy',**geometry_kwargs)
+                precomputed_inference_metadata=inference,recognition_profile='legacy',
+                roi_boundary_mode='vertical',**geometry_kwargs)
             recognition.save_npz(folder/'book_spine_masks.npz',spine)
             result[2]['storage_recognition_method']='E_noD_gate_baseline'
             candidate=evaluate_storage_capture_candidate(label='gate',capture_index=0,result=result,
@@ -176,14 +189,19 @@ def _completion_gate(rgb,depth,intr,depth_scale,spine,ends,held,inference,geomet
     except RuntimeError as error:
         return True,{**info,'reason':'baseline_geometry_unavailable','error':str(error)}
 
-def recognize(rgb,depth,intr,depth_scale,spine,ends,held,inference,geometry_kwargs):
+def recognize(rgb,depth,intr,depth_scale,spine,ends,held,inference,geometry_kwargs,
+              roi_boundary_mode='front_edge_parallel_v2'):
+    if roi_boundary_mode not in ('vertical','front_edge_parallel','front_edge_parallel_v2'):
+        raise ValueError(f'Unsupported ROI boundary mode: {roi_boundary_mode}')
     if depth is None or intr is None or depth_scale is None:
         raise ValueError('E_noD requires RGB-D and intrinsics for the baseline-completion gate')
     enabled,gate=_completion_gate(rgb,depth,intr,depth_scale,spine,ends,set(held),inference,geometry_kwargs)
-    result=_engine(rgb,spine,ends,set(held),improvements=True,enable_completion=enabled)
+    result=_engine(rgb,spine,ends,set(held),improvements=True,enable_completion=enabled,
+                   roi_boundary_mode=roi_boundary_mode,depth=depth,depth_scale=depth_scale)
     result._enod_profile={'method':'E_noD','upper_reach_delta_px':12,'candidate_bottom_extrapolation':'original_ON',
         'boundary_cleanup':'retrieval_remove_islands_nonheld_copy','bookend_priority':'interior_preserve_quadrilateral',
-        'completion_enabled':enabled,'completion_gate':gate,'global_monkeypatch':False,
+        'completion_enabled':enabled,'completion_gate':gate,'roi_boundary_mode':roi_boundary_mode,
+        'global_monkeypatch':False,
         'master_json_used':False}
     return result
 
@@ -192,6 +210,8 @@ def guard_post(selected,corrected,info,metadata):
     if result is None or not hasattr(result,'_enod_physical_obstacles'):
         raise RuntimeError('E_noD post-correction requires its physical-obstacle provenance')
     old=np.asarray(selected,bool);mask=np.asarray(corrected,bool).copy()
+    if isinstance(result.roi,SlantedROI):
+        mask &= result.roi.mask()|old
     removed=mask&~old&result._enod_physical_obstacles;mask&=~removed
     _,labels=cv2.connectedComponents(mask.astype(np.uint8),connectivity=8)
     keep=np.isin(labels,np.unique(labels[old&mask]))
