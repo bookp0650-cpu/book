@@ -1,0 +1,5 @@
+cd /home/book/pro_book_SAM3/pro_hand_book_python
+
+source .pro_hand_book_fixed/bin/activate
+
+python xarm7/calibration/calibration_valid_pnp_charco_roop.py

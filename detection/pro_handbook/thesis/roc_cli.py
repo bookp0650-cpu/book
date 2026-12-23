@@ -111,6 +111,7 @@ def _run_downstream(
     angle, target, detail = run_saved_rgbd(
         rgb_path, depth_path, args.camera_params, shot_dir=directory,
         selected_space_mask_override=artificial,
+        roi_boundary_mode="vertical",  # Historical legacy override experiment.
     )
     result = {"angle_rad": float(angle), "point_3d": np.asarray(target).tolist(), "detail": detail}
     result_path = directory / "downstream_result.json"

@@ -1,0 +1,24 @@
+{"timestamp": "2026-12-04T20:03:59.071+09:00", "kind": "opening_send_attempt", "measurement_id": 1, "target_steps": 8473, "start_steps": 3464}
+{"timestamp": "2026-12-04T20:03:59.087+09:00", "kind": "opening_send_returned", "measurement_id": 1, "target_steps": 8473}
+{"timestamp": "2026-12-04T20:03:59.118+09:00", "kind": "arrival_sample", "target_steps": 8473, "position_steps": 3471, "velocity_raw": 30}
+{"timestamp": "2026-12-04T20:03:59.198+09:00", "kind": "arrival_sample", "target_steps": 8473, "position_steps": 3853, "velocity_raw": 331}
+{"timestamp": "2026-12-04T20:03:59.278+09:00", "kind": "arrival_sample", "target_steps": 8473, "position_steps": 4281, "velocity_raw": 343}
+{"timestamp": "2026-12-04T20:03:59.358+09:00", "kind": "arrival_sample", "target_steps": 8473, "position_steps": 4707, "velocity_raw": 340}
+{"timestamp": "2026-12-04T20:03:59.438+09:00", "kind": "arrival_sample", "target_steps": 8473, "position_steps": 5132, "velocity_raw": 336}
+{"timestamp": "2026-12-04T20:03:59.518+09:00", "kind": "arrival_sample", "target_steps": 8473, "position_steps": 5553, "velocity_raw": 339}
+{"timestamp": "2026-12-04T20:03:59.598+09:00", "kind": "arrival_sample", "target_steps": 8473, "position_steps": 5976, "velocity_raw": 339}
+{"timestamp": "2026-12-04T20:03:59.678+09:00", "kind": "arrival_sample", "target_steps": 8473, "position_steps": 6397, "velocity_raw": 337}
+{"timestamp": "2026-12-04T20:03:59.758+09:00", "kind": "arrival_sample", "target_steps": 8473, "position_steps": 6815, "velocity_raw": 329}
+{"timestamp": "2026-12-04T20:03:59.838+09:00", "kind": "arrival_sample", "target_steps": 8473, "position_steps": 7229, "velocity_raw": 327}
+{"timestamp": "2026-12-04T20:03:59.918+09:00", "kind": "arrival_sample", "target_steps": 8473, "position_steps": 7637, "velocity_raw": 328}
+{"timestamp": "2026-12-04T20:03:59.998+09:00", "kind": "arrival_sample", "target_steps": 8473, "position_steps": 8046, "velocity_raw": 329}
+{"timestamp": "2026-12-04T20:04:00.078+09:00", "kind": "arrival_sample", "target_steps": 8473, "position_steps": 8426, "velocity_raw": 273}
+{"timestamp": "2026-12-04T20:04:00.158+09:00", "kind": "arrival_sample", "target_steps": 8473, "position_steps": 8470, "velocity_raw": 8}
+{"timestamp": "2026-12-04T20:04:00.238+09:00", "kind": "arrival_sample", "target_steps": 8473, "position_steps": 8471, "velocity_raw": 0}
+{"timestamp": "2026-12-04T20:04:00.318+09:00", "kind": "arrival_sample", "target_steps": 8473, "position_steps": 8471, "velocity_raw": 0}
+{"timestamp": "2026-12-04T20:04:23.601+09:00", "kind": "operator_confirmed_close", "initial": false}
+{"timestamp": "2026-12-04T20:04:23.610+09:00", "kind": "explicit_close_send_attempt", "target_steps": 3425}
+{"timestamp": "2026-12-04T20:04:24.746+09:00", "kind": "explicit_close_returned", "result": {"position": 3449, "velocity": -1, "reason": "velocity_stopped", "close_position": 3425, "full_open_position": 12415, "position_threshold": 150, "velocity_threshold": 20}}
+{"timestamp": "2026-12-04T20:04:24.778+09:00", "kind": "arrival_sample", "target_steps": 3425, "position_steps": 3450, "velocity_raw": 1}
+{"timestamp": "2026-12-04T20:04:24.858+09:00", "kind": "arrival_sample", "target_steps": 3425, "position_steps": 3452, "velocity_raw": 0}
+{"timestamp": "2026-12-04T20:04:24.938+09:00", "kind": "arrival_sample", "target_steps": 3425, "position_steps": 3452, "velocity_raw": 0}

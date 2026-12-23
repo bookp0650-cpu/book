@@ -1,0 +1,145 @@
+python3 Retrieval_integration_SAM3.py
+python3 Strage_integration_SAM3.py
+
+【撮影姿勢からの連続出庫】
+.pro_hand_book_fixed/bin/python \
+xarm7/calibration/Retrieval_integration_from_capture_roop.py
+
+ros2 launch retrieval_manager retrieval_auto.launch.py
+ros2 launch retrieval_manager retrieval_ridaisai.launch.py
+
+[理大祭用]
+cd C:\Users\gen-m\Python
+.\get_robot_json.bat
+
+python3 Storage_by_Detection2.py
+
+【バッテリ可視化】
+ros2 launch battery_monitor_launch battery_monitor.launch.py
+
+【IAI直動シリンダーコマンド】
+ros2 run iai_cylinder height_controller
+ros2 topic pub --once /target_mm std_msgs/msg/Float32 "{data: 140.0}"
+
+【PC間の通信】
+ros2 launch udp_bridge_manip udp_bridge_manip.launch.py 
+
+ip a | grep 172.20
+sudo ip addr del 172.20.10.2/28 dev wlp132s0f0
+
+
+【書架ID送信】
+ros2 topic pub --once /shelf_id std_msgs/String "{data: '1-1-1-1'}"
+
+【AMR完了トピック送信】
+ros2 topic pub --once /navigation_goal std_msgs/msg/Bool "{data: true}"
+ros2 topic pub --once /navigation_goal_final std_msgs/msg/Bool "{data: true}"
+
+ros2 topic pub  /cmd_vel geometry_msgs/msg/Twist "{linear: {x: 0.03, y: 0.0, z: 0.0}, angular: {x: 0.0, y: 0.0, z: 0.0}}"
+
+【仮想環境】
+cd ~/pro_book_SAM3/pro_hand_book_python
+source .pro_hand_book_fixed/bin/activate
+
+
+【ハンドの調整コマンド】
+python -m Dynamixel_win_pro_hand_book.HandBook_Retrieval
+python -m Dynamixel_win_pro_hand_book.HandBook_Retrieval_rot
+python3 -m Dynamixel_win_pro_hand_book.id_1_gripper_pos_check
+python3 -m Dynamixel_win_pro_hand_book.id_2_sp_rot_pos_check
+python3 -m Dynamixel_win_pro_hand_book.id_3_sp_lin_pos_check
+
+cd ~/pro_book_SAM3/pro_hand_book_python
+source .pro_hand_book_fixed/bin/activate
+
+【　撮影姿勢　⇔　初期姿勢　】
+python3 -m xarm7.control.xarm_init_to_capture
+
+python3 -m xarm7.control.xarm_init_to_capture_left
+
+python3 -m xarm7.control.xarm_capture_to_init
+
+python3 -m xarm7.control.xarm_to_capture
+
+
+--------------【GIT管理】--------------------
+
+#0.この階層で実行
+cd ~/pro_book/pro_hand_book_python  
+
+# 変更内容を確認
+git diff
+
+# 変更点を追加
+git add .
+
+# 日時でコミット
+git commit -m "$(date '+%Y-%m-%d-%H%M')"
+
+# GitHubへpush
+git push origin main
+
+--------------------------------------------
+
+python Retrieval_Sequence.py
+
+
+cd ~/pro_book/pro_hand_book_python
+source .pro_hand_book_fixed/bin/activate
+python HandBook_Retrieval_ver2.py
+
+ros2 launch xarm7_moveit_cpp move_tcp_x.launch.py
+
+sudo systemctl restart NetworkManager
+sudo nmcli dev wifi connect "iPhone" password "20020519"
+sudo nmcli dev wifi connect "TP-Link_87FG_5G" password "01037760"
+
+
+ros2 launch xarm_planner xarm7_planner_realmove.launch.py robot_ip:=192.168.1.208
+ 
+ros2 launch xarm_moveit_config _robot_moveit_realmove.launch.py   robot_ip:=192.168.2.197   dof:=7   robot_type:=xarm   hw_ns:=xarm
+ ros2 action send_goal /move_tcp xarm7_moveit_msgs/action/MoveTCP "{dx: 0.05}"
+
+
+ 
+ cd /ros2_ws/src/xarm7_teaching
+ 
+ 
+ 【rclone】
+ mkdir -p ~/box_rclone ~/rclone_cache_new
+
+mountpoint -q ~/box_rclone || \
+rclone mount book-box: ~/box_rclone \
+  --vfs-cache-mode full \
+  --cache-dir ~/rclone_cache_new \
+  --daemon \
+  --log-file ~/rclone_mount.log \
+  --log-level INFO
+ 
+
+【二人で使いたい時】
+ /opt/TurboVNC/bin/vncserver :3
+
+
+
+iPhone:172.20.10.5
+小型無線ラン：
+
+
+
+python -m detection.pro_handbook.sam_py_demo.RANSAC_view --debug-dir "/home/book/pro_book/pro_hand_book_python/captures/100test_offline/20260623_012111/43/debug_step_by_step_pointcloud_rgb"
+
+
+sudo nmcli connection modify "ORBI01" \
+ipv4.method manual \
+ipv4.addresses 192.168.1.44/24 \
+ipv4.gateway 192.168.1.1 \
+ipv4.dns "192.168.1.1 8.8.8.8" \
+ipv4.ignore-auto-dns yes
+/home/book/pro_book/pro_hand_book_python/.pro_hand_book_fixed/bin/python "/home/book/pro_book/pro_hand_book_python/xarm7/calibration_valid _pnp.py"
+
+
+
+/home/book/pro_book/pro_hand_book_python/.pro_hand_book_fixed/bin/python \
+/home/book/pro_book_SAM3/pro_hand_book_python/ros2_ws/src/xarm7_teaching/src/play_way_point.py
+

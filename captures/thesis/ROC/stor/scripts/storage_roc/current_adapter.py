@@ -181,6 +181,8 @@ class CurrentRecognition1011Adapter:
                 row["condition"] == "with_held_book"
             ),
             allow_missing_selected_space=True,
+            recognition_profile="E_noD",
+            roi_boundary_mode="front_edge_parallel_v2",
         )
         raw_inference = dict(inference)
         if row["condition"] == "without_held_book":
@@ -198,6 +200,7 @@ class CurrentRecognition1011Adapter:
                 end_instances=ends,
                 precomputed_recognition=recognition,
                 precomputed_inference_metadata=inference,
+                roi_boundary_mode="front_edge_parallel_v2",
                 held_book_config=HeldBookDetectionConfig(enabled=True),
                 held_book_effects_for_space_candidates=(
                     row["condition"] == "with_held_book"
@@ -306,6 +309,7 @@ class CurrentRecognition1011Adapter:
             end_instances=state.end_instances,
             precomputed_recognition=state.recognition,
             precomputed_inference_metadata=state.inference_metadata,
+            roi_boundary_mode="front_edge_parallel_v2",
             held_book_config=HeldBookDetectionConfig(enabled=True),
             held_book_effects_for_space_candidates=(
                 row["condition"] == "with_held_book"

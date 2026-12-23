@@ -1,5 +1,31 @@
+import os
+
+# GPUメモリ管理
+os.environ["BOOK_OCR_RELOAD_EACH_SEQUENCE"] = "1"
+os.environ["BOOK_OCR_DEVICE"] = "gpu"
+os.environ["BOOK_OCR_GPU_SAFE"] = "1"
+
+# OCRとSAM3の推論を直列化
+os.environ.setdefault("BOOK_OCR_SERIAL_INFERENCE", "0")
+
+# アーム移動中にOCRモデルを事前生成
+os.environ.setdefault("BOOK_OCR_PREWARM", "1")
+os.environ.setdefault("BOOK_OCR_FIRST", "0")
+
+
+from detection.pro_handbook.sam_py_demo.ocr_worker_client import (
+    prewarm_book_ocr,
+    cleanup_book_ocr,
+    abort_ocr_worker_now,
+)
+
 from typing import Any
-from xarm7.control.xarm7 import (XArm7,RETRIEVAL_DX,TCP_VEL_1,TCP_ACC_1,)
+from xarm7.control.xarm7 import (
+    XArm7,
+    SECOND_POSE_DX,
+    TCP_VEL_1,
+    TCP_ACC_1,
+)
 from rs_d435i.get_book_position import GetBookSpinePosition
 import Dynamixel_win_pro_hand_book.HandBook_Retrieval as HandBook_retrieval 
 import Dynamixel_win_pro_hand_book.HandBook_Storage as HandBook_storage
@@ -29,6 +55,12 @@ import signal, os
 import math
 import sys
 from xarm7.control.xarm_monitor import (XArmMonitor, safe_motion, assert_xarm_normal)
+from xarm7.control.tracking import (
+    ReachingBookTracker,
+    HANDEYE_JSON_PATH,
+    HANDEYE_KEY_FOR_TCP_FROM_CAMERA,
+)
+from scipy.spatial.transform import Rotation
 from datetime import datetime
 from std_msgs.msg import Bool, Int32, Float32, String
 import yaml
@@ -72,6 +104,14 @@ HAND_RESUME_STATE_PATH = (
     RESUME_MOTION_DIR
     / "retrieval_hand_resume.json"
 )
+
+# =========================================================
+# 出庫時のハンド挿入量 [mm]
+# =========================================================
+HAND_INSERT_DX_MM = 92.0
+
+# 挿入量に応じて引き抜き量も自動計算
+RETRIEVAL_DX = SECOND_POSE_DX + HAND_INSERT_DX_MM
 
 
 def save_book_width(book_width: float):
@@ -309,15 +349,15 @@ def get_container_joint_motion_params(
     lift_height_mm: float,
 ) -> tuple[float, float]:
 
-    h = float(lift_height_mm)
+    h = max(0.0, float(lift_height_mm))
 
-    if h >= 800.0:
-        velocity = 1.0
-        acceleration = 2.0
-
+    if h < 500.0:
+        ratio = h / 1100.0
+        velocity = 0.5 + (2.0 - 0.5) * ratio
+        acceleration = 1.0 + (4.0 - 1.0) * ratio
     else:
-        velocity = 0.5
-        acceleration = 1.0
+        velocity = 2.0
+        acceleration = 4.0
 
     print(
         "[CONTAINER JOINT MOTION] "
@@ -336,7 +376,7 @@ MAX_CURRENT_INSERT_ATTEMPTS = 4
 # 3回すべて失敗した場合にだけ、初期姿勢へ戻して次の本へ進む。
 MAX_RECOGNITION_ATTEMPTS = 3
 
-EMPTY_GRASP_POSITION_MIN = 3700
+EMPTY_GRASP_POSITION_MIN = 3200
 EMPTY_GRASP_POSITION_MAX = 4000
 
 LOG_HEADER = [
@@ -704,6 +744,7 @@ def sigint_handler(sig, frame):
     # ROS publisherの送信時間
     time.sleep(0.2)
 
+    abort_ocr_worker_now()
     os._exit(1)
 
 signal.signal(signal.SIGINT, sigint_handler)
@@ -766,6 +807,131 @@ def hard_disconnect(arm):
     except Exception as e:
         print(f"disconnect failed: {e}")
         
+def _tracking_y_correction(arm, monitor, measurement, roll, shot_dir):
+    if measurement.get("measurement_type") != "tcp_reprojection_to_tracked_book_parallel_gap":
+        raise RuntimeError("[TRACK] measurement type mismatch")
+
+    if not (measurement.get("tcp_projection") or {}).get("valid"):
+        raise RuntimeError("[TRACK] invalid TCP projection")
+
+    gap = float(measurement["signed_mean_perpendicular_distance_mm"])
+    abs_gap = float(measurement["mean_absolute_perpendicular_distance_mm"])
+    cos_roll = abs(math.cos(float(roll)))
+
+    if not all(math.isfinite(v) for v in (gap, abs_gap, cos_roll)) or cos_roll < 0.5:
+        raise RuntimeError("[TRACK] invalid reprojection or roll")
+
+    pose = np.asarray(
+        arm.get_tcp_pose(is_radian=True),
+        dtype=float,
+    ).reshape(6)
+
+    handeye = json.loads(
+        Path(HANDEYE_JSON_PATH).read_text(encoding="utf-8")
+    )
+
+    T = np.asarray(
+        handeye[HANDEYE_KEY_FOR_TCP_FROM_CAMERA],
+        dtype=float,
+    )
+
+    if T.shape != (4, 4) or not np.all(np.isfinite(T)) or not np.all(np.isfinite(pose)):
+        raise RuntimeError("[TRACK] invalid handeye or TCP pose")
+
+    R = Rotation.from_euler(
+        "xyz", pose[3:], degrees=False
+    ).as_matrix()
+
+    camera_x_base_y = float((R @ T[:3, :3])[1, 0])
+
+    if not math.isfinite(camera_x_base_y) or abs(camera_x_base_y) < 0.35:
+        raise RuntimeError("[TRACK] camera X / robot Y alignment too small")
+
+    dy = gap / cos_roll * (
+        1.0 if camera_x_base_y > 0 else -1.0
+    )
+
+    if not math.isfinite(dy) or abs(dy) > 10.0:
+        raise RuntimeError(
+            f"[TRACK] unsafe Y correction: {dy:+.2f} mm"
+        )
+
+    print(
+        f"[TRACK] gap={gap:+.2f} mm, "
+        f"robot-base dY={dy:+.2f} mm"
+    )
+
+    info = {
+        "signed_gap_mm": gap,
+        "roll_deg": math.degrees(float(roll)),
+        "camera_plus_x_in_robot_y": camera_x_base_y,
+        "delta_robot_y_mm": dy,
+        "pose_before_mm_rad": pose.tolist(),
+        "status": "planned",
+    }
+
+    log_path = (
+        Path(shot_dir) / "tracking"
+        / "reprojection_y_correction.json"
+    )
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+
+    def save():
+        log_path.write_text(
+            json.dumps(info, indent=2),
+            encoding="utf-8",
+        )
+
+    save()
+
+    if abs(dy) >= 0.10:
+
+        print(f"[TRACK] 自動Y補正: {dy:+.2f} mm")
+
+        target = pose.copy()
+        target[1] += dy
+
+        try:
+            safe_motion(
+                lambda: arm._moveL(
+                    target.tolist(),
+                    velocity=20.0,
+                    acceleration=30.0,
+                    asynchronous=False,
+                ),
+                monitor,
+                "tcp_reprojection_y_correction",
+            )
+
+            assert_xarm_normal(
+                arm, "after tracking Y correction"
+            )
+
+            corrected = np.asarray(
+                arm.get_tcp_pose(is_radian=True),
+                dtype=float,
+            ).reshape(6)
+
+            if not np.all(np.isfinite(corrected)) or abs(corrected[1] - target[1]) > 1.5:
+                raise RuntimeError("[TRACK] Y correction target mismatch")
+
+            info["status"] = "completed"
+            info["pose_after_mm_rad"] = corrected.tolist()
+            save()
+
+            return float(corrected[1])
+
+        except Exception as exc:
+            info["status"] = "failed"
+            info["error"] = str(exc)
+            save()
+            raise
+
+    info["status"] = "skipped_below_threshold"
+    save()
+    return float(pose[1])
+
+
 def main_sequence(  # pyright: ignore[reportGeneralTypeIssues]
     config,
     book_name: str,
@@ -1023,22 +1189,6 @@ def main_sequence(  # pyright: ignore[reportGeneralTypeIssues]
         bar_dir = Path(config["paths"]["capture"]["bookshelf_barcode"])
         bar_dir.mkdir(parents=True, exist_ok=True)
 
-        wall_watcher = WallDistanceWatcher(node)
-
-        # 少し待って最新値を受信
-        timeout_sec = 2.0
-        start = time.time()
-        while rclpy.ok() and wall_watcher.get_distance() is None:
-            executor.spin_once(timeout_sec=0.1)
-            if time.time() - start > timeout_sec:
-                break
-
-        wall_distance = wall_watcher.get_distance()
-
-        if wall_distance is None:
-            node.get_logger().warn("wall_distance not received. Using default 0.25m")
-            wall_distance = 0.25
-
         # ==============================
         # self-localization
         # ==============================
@@ -1130,6 +1280,11 @@ def main_sequence(  # pyright: ignore[reportGeneralTypeIssues]
             # ==========================================
             # 通常起動
             # ==========================================
+            # 撮影姿勢への移動中にOCRモデルを生成
+            # アーム移動中にOCRモデルを事前生成
+            if os.environ.get("BOOK_OCR_PREWARM") == "1":
+                prewarm_book_ocr()
+
             node.get_logger().info(
                 "Waiting for manual "
                 "/navigation_goal_final"
@@ -1156,13 +1311,31 @@ def main_sequence(  # pyright: ignore[reportGeneralTypeIssues]
 
             print("TCP調整開始")
 
-            safe_motion(
-                lambda: arm.moveL_tcp_z_offset(
-                    tcp_offset
-                ),
-                monitor,
-                "tcp_z_offset",
-            )
+            applied_dz = waypoint_node.get_applied_capture_offset()
+
+            if applied_dz is not None:
+                if abs(applied_dz - tcp_offset) > 1e-6:
+                    raise RuntimeError("Capture offset mismatch")
+
+                print(
+                    f"[TCP Z OFFSET SKIP] Already applied: {applied_dz} mm",
+                    flush=True,
+                )
+
+            elif abs(tcp_offset) < 1e-6:
+                print("[TCP Z OFFSET SKIP] Offset is zero", flush=True)
+
+            else:
+                safe_motion(
+                    lambda: arm.moveL_tcp_z_offset(
+                        tcp_offset,
+                        velocity=180.0,
+                        acceleration=200.0,
+                        asynchronous=False,
+                    ),
+                    monitor,
+                    "tcp_z_offset",
+                )
 
             time.sleep(1.0)
 
@@ -1208,8 +1381,8 @@ def main_sequence(  # pyright: ignore[reportGeneralTypeIssues]
             safe_motion(
                 lambda: arm._moveL(
                     capture_pose_for_retry,
-                    velocity=80.0,
-                    acceleration=40.0,
+                    velocity=120.0,
+                    acceleration=80.0,
                     asynchronous=False,
                 ),
                 monitor,
@@ -1235,7 +1408,7 @@ def main_sequence(  # pyright: ignore[reportGeneralTypeIssues]
                 )
 
                 node.get_logger().warn(
-                    "[INSERTING RESTART]"
+                    "[HAND RESTART]"
                 )
 
                 node.get_logger().warn(
@@ -1260,7 +1433,7 @@ def main_sequence(  # pyright: ignore[reportGeneralTypeIssues]
                 time.sleep(1.0)
 
                 node.get_logger().info(
-                    "[INSERTING RESTART] "
+                    "[HAND RESTART] "
                     "ハンド閉鎖完了 "
                     "-> fresh recognition"
                 )
@@ -1464,6 +1637,7 @@ def main_sequence(  # pyright: ignore[reportGeneralTypeIssues]
                             run_capture_and_pca_sam3_refined_sam2_width(
                                 query=book_name,
                                 sam_device="gpu",
+                                target_height_m=0.10, 
                             )
                         )
 
@@ -1515,6 +1689,8 @@ def main_sequence(  # pyright: ignore[reportGeneralTypeIssues]
                         break
 
                     except Exception as e:
+                        cleanup_book_ocr()
+
                         is_last_recognition_attempt = (
                             recognition_attempt
                             >= MAX_RECOGNITION_ATTEMPTS
@@ -1749,54 +1925,100 @@ def main_sequence(  # pyright: ignore[reportGeneralTypeIssues]
                 # ==============================================
                 # 本正面への位置決め
                 # ==============================================
-                if set_retrieval_stage(
-                    "BOOK_POSITIONING"
-                ):
+                tracker = None
+                tracking_result = None
 
-                    safe_motion(
-                        lambda: arm.move_to_target_xyz_and_roll(
-                            p_robot_mm=p_robot_mm,
-                            d_roll_rad=roll,
-                            side=side,
-                        ),
+                try:
+                    # ハンド開放前にトラッキングの初期化を完了
+                    if not hand_resume_mode:
+                        tracker = ReachingBookTracker(
+                            shot_dir=Path(shot_dir)
+                        )
+                        tracker.start()
+
+                        print(
+                            f"[TRACK] started: "
+                            f"{Path(shot_dir) / 'tracking'}"
+                        )
+
+                    if set_retrieval_stage("HAND_OPENING"):
+                        HandMotors_retrieval = (
+                            HandMotors_retrieval.open_until_width(
+                                book_width,
+                                gravity=False,
+                            )
+                        )
+
+                    if set_retrieval_stage("BOOK_POSITIONING"):
+                        if tracker is None:
+                            raise RuntimeError("[TRACK] tracker not started")
+
+                        safe_motion(
+                            lambda: arm.move_to_target_xyz_and_roll(
+                                p_robot_mm=p_robot_mm,
+                                d_roll_rad=roll,
+                                side=side,
+                                velocity=350,
+                                acceleration=350,
+                            ),
+                            monitor,
+                            "insertz_before",
+                        )
+
+                        reaching_pose = arm.get_tcp_pose(
+                            is_radian=True
+                        )
+                        reaching_y_mm = float(reaching_pose[1])
+
+                        print(
+                            f"[REACHING Y SAVED] "
+                            f"Y={reaching_y_mm:.2f} mm"
+                        )
+
+                finally:
+                    if tracker is not None:
+                        tracking_result = tracker.stop()
+                        print(f"[TRACK] result: {tracking_result}")
+
+                # トラッキング終了後・挿入前にY補正
+                if tracker is not None:
+
+                    thread = getattr(tracker, "_thread", None)
+
+                    if thread is not None and thread.is_alive():
+                        raise RuntimeError(
+                            "[TRACK] tracking thread did not stop"
+                        )
+
+                    if not isinstance(tracking_result, dict):
+                        raise RuntimeError(
+                            "[TRACK] result missing; insertion cancelled"
+                        )
+
+                    measurement = (
+                        tracking_result.get("reference_measurement")
+                        or {}
+                    )
+
+                    reaching_y_mm = _tracking_y_correction(
+                        arm,
                         monitor,
-                        "insertz_before",
-                    )
-
-                    reaching_pose = arm.get_tcp_pose(
-                        is_radian=True
-                    )
-
-                    reaching_y_mm = float(
-                        reaching_pose[1]
+                        measurement,
+                        roll,
+                        shot_dir,
                     )
 
                     print(
-                        "[REACHING Y SAVED] "
+                        f"[TRACK] corrected reaching "
                         f"Y={reaching_y_mm:.2f} mm"
                     )
-
-                # ==============================================
-                # ハンドOPEN
-                # ==============================================
-                if set_retrieval_stage(
-                    "HAND_OPENING"
-                ):
-
-                    HandMotors_retrieval = (
-                        HandMotors_retrieval.open_until_width(
-                            book_width,
-                            gravity=False,
-                        )
-                    )
-
 
                 set_retrieval_stage(
                     "HAND_OPEN_DONE"
                 )
                 # ================== 挿入・取り出し ==================
                 #input("insert: Enter / ""return to capture: Ctrl+D / ""exit: Ctrl+C")
-                time.sleep(3.0)
+                #time.sleep(1.0)
 
                 do_insert = (
                     set_retrieval_stage(
@@ -1816,6 +2038,7 @@ def main_sequence(  # pyright: ignore[reportGeneralTypeIssues]
                                 first_recognition_robot_y_mm
                             ),
                             retry_y_offset_mm=0.0,
+                            insert_dx_mm=HAND_INSERT_DX_MM, 
                         )
                     )
 
@@ -1930,8 +2153,6 @@ def main_sequence(  # pyright: ignore[reportGeneralTypeIssues]
                                 "電流検知後のハンド閉鎖に失敗しました: "
                                 f"{hand_exc}"
                             ) from hand_exc
-
-                        time.sleep(1.0)
 
                         print(
                             "[HAND RETRY] "
@@ -2503,8 +2724,8 @@ def main_sequence(  # pyright: ignore[reportGeneralTypeIssues]
                     safe_motion(
                         lambda: arm._moveL(
                             retrieval_target_pose,
-                            velocity=TCP_VEL_1,
-                            acceleration=TCP_ACC_1,
+                            velocity=300,
+                            acceleration=250,
                             asynchronous=False,
                         ),
                         monitor,
@@ -2610,7 +2831,7 @@ def main_sequence(  # pyright: ignore[reportGeneralTypeIssues]
                         target_joint_rad,
                         velocity=joint_velocity,
                         acceleration=joint_acceleration,
-                        asynchronous=True,
+                        asynchronous=False,
                     ),
                     monitor,
                     "right_container_joint_pose",
@@ -2686,7 +2907,19 @@ def main_sequence(  # pyright: ignore[reportGeneralTypeIssues]
             elif barcode_status == "error":
                 node.get_logger().error(
                     "[book barcode] error: "
-                    "barcode processing failed"
+                    "収納前の処理に失敗したため安全停止します"
+                )
+
+                # アームと上下機構を停止
+                try:
+                    arm.emergency_stop()
+                finally:
+                    emergency_stop_linear_lift()
+
+                # コンテナ収納への移行を禁止
+                raise RuntimeError(
+                    "Barcode sequence failed. "
+                    "Container motion prohibited."
                 )
 
             else:
@@ -2857,7 +3090,7 @@ def main_sequence(  # pyright: ignore[reportGeneralTypeIssues]
         )
 
 
-        wait_time = 1.5
+        wait_time = 0.0
         wait_start_time = time.time()
 
         while (
@@ -2869,10 +3102,16 @@ def main_sequence(  # pyright: ignore[reportGeneralTypeIssues]
             if waypoint_node.is_finished():
                 break
             
+        if not rclpy.ok() or waypoint_node.is_failed():
+            raise RuntimeError("init waypoint / ROS failed before lift home")
+
         tp.publish_target_mm(config["linear_lift"]["home_mm"])
         rclpy.spin_once(tp, timeout_sec=0.1)
         while rclpy.ok() and not waypoint_node.is_finished():
             executor.spin_once(timeout_sec=0.1)
+
+        if not rclpy.ok() or waypoint_node.is_failed():
+            raise RuntimeError("init waypoint / ROS failed after container storage")
 
         shelf_manager.received = False
         if successful_insert_attempt is None:
@@ -2960,6 +3199,12 @@ def main_sequence(  # pyright: ignore[reportGeneralTypeIssues]
                 pass
         os.kill(os.getpid(), signal.SIGINT)
         return None
+
+    finally:
+        try:
+            cleanup_book_ocr()
+        except Exception as exc:
+            print(f"[OCR CLEANUP] {exc}")
         
 def main():
     config = load_config(CONFIG_PATH)
@@ -3241,9 +3486,9 @@ def main():
         node_name="xarm_init_to_capture",
         arm=arm,
         monitor=monitor,
-        yaml_path=config["paths"]["waypoint"]["init_to_capture"],
-        speed=1.0,
-        accel=1.0,
+        yaml_path=config["paths"]["waypoint"]["init_to_capture"]["right"],
+        speed=1.8,
+        accel=1.8,
     )
 
     executor.add_node(waypoint_node)
@@ -3484,16 +3729,15 @@ def main():
         in {
             "BOOK_POSITIONING",
             "HAND_OPENING",
+            "HAND_OPEN_DONE",
             "INSERTING",
         }
     ):
 
         recognition_restart_mode = True
 
-        inserting_restart_mode = (
-            start_retrieval_stage
-            == "INSERTING"
-        )
+        # 撮影姿勢への退避後にハンドを閉じる
+        inserting_restart_mode = True
 
         node.get_logger().warn(
             "========================================"
@@ -3696,8 +3940,8 @@ def main():
         )
 
 
-        # まず1.5秒だけarmを動かす
-        wait_time = 1.5
+        # まず0.5秒だけarmを動かす
+        wait_time = 0.5
         wait_start_time = time.time()
 
         while (

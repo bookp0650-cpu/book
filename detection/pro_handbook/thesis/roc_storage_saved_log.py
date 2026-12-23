@@ -412,6 +412,7 @@ def _run_downstream(
         ),
         target_3d_mode=str(source_geometry.get("target_3d_mode", "depth_ref")),
         selected_space_mask_override=artificial,
+        roi_boundary_mode="vertical",  # Historical legacy override experiment.
     )
     mode = detail.get("sam3_inference_metadata", {}).get("mode")
     if mode != "precomputed_instances":

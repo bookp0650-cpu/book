@@ -80,7 +80,7 @@ class HeldBookDetectionConfig:
     method: str = "empirical_region_mad"
     reference_width_px: int = 1280
     reference_height_px: int = 720
-    reference_region_xyxy: tuple[int, int, int, int] = (682, 556, 691, 597)
+    reference_region_xyxy: tuple[int, int, int, int] = (682, 300, 691, 500)
     reference_margin_px: float = 5.0
     inner_mask_margin_px: float = 3.0
     minimum_valid_depth_pixels: int = 100
@@ -665,6 +665,17 @@ def recognize_storage_space(
         "held_book_occlusion_policy": held_book_occlusion_policy,
     }
     if recognition_profile == "E_noD":
+        # 嶋崎改良 開始：保存先の1st/2nd/3rdから撮影視点を取得しE_noDに伝達
+        # output_dir は <視点>/<撮影時刻>。視点が不明な呼び出しでは
+        # フォールバックを有効化しない（単視点・任意の保存先への影響を防ぐ）。
+        capture_view = (
+            Path(output_dir).parent.name.lower()
+            if output_dir is not None else None
+        )
+        inference_metadata["capture_view"] = (
+            capture_view if capture_view in {"1st", "2nd", "3rd"} else None
+        )
+        # 嶋崎改良 終了
         from storage.enod import recognize as recognize_enod
         result = recognize_enod(image, depth_u16, intr, depth_scale,
             spine_instances, end_instances, space_candidate_held_indices,

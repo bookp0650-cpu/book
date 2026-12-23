@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 # Experimental image-plane px-to-mm scale; NOT a measured RealSense depth.
-DISTANCE_CONVERSION_DEPTH_MM = 185.0
+DISTANCE_CONVERSION_DEPTH_MM =  177.905 + 12.0
 # Existing hand-eye JSON key T_cam_tcp is intentionally treated as ^TCP T_CAMERA,
 # as in robot_base_coordinate.py. Invert it for camera <- TCP projection.
 HANDEYE_JSON_PATH = Path('/home/book/pro_book_SAM3/pro_hand_book_python/xarm7/handeye_pairs/handeye_T_tcp_cam_20261026_233751.json')
@@ -187,6 +187,8 @@ class _DualFlow:
     def __init__(self, frame, mask, cfg):
         self.gray = _gray(frame)
         self.mask = mask.copy()
+        self._initial_mask = mask.copy()
+        self._cumulative = np.eye(3, dtype=np.float64)
         self.cfg = cfg
         self.target = np.empty((0, 2), np.float32)
         self.background = np.empty((0, 2), np.float32)
@@ -262,11 +264,17 @@ class _DualFlow:
             self.background = b_new[bk] if bm is not None else np.empty((0, 2), np.float32)
             return
         prev_area = np.count_nonzero(self.mask)
-        new_mask = _warp_mask(self.mask, transform)
+        # Compose in camera coordinates; never resample a resampled mask.
+        candidate = np.vstack((transform, [0., 0., 1.])) @ self._cumulative
+        if not np.isfinite(candidate).all():
+            self.status = 'LOST'
+            return
+        new_mask = _warp_mask(self._initial_mask, candidate[:2])
         if np.count_nonzero(new_mask) < max(50, prev_area * .5):
             self.status = 'LOST'
             self.gray = newgray
             return
+        self._cumulative = candidate
         self.mask = new_mask
         self.gray = newgray
         self.background = b_new[bk] if bm is not None else np.empty((0, 2), np.float32)
@@ -595,65 +603,153 @@ def _project_tcp_tip_for_display(rs, intrinsics, cfg):
 
 
 
-def _refine_display_book_edge(image, edge, y_start, y_end, cfg):
-    """Search for a continuous dark seam near the tracked edge; keep its slope."""
-    slope, intercept = _line_params(edge, image.shape[0])
+EDGE_MIN_SUPPORT = 0.35  # 暗部・色境界共通。全探索行のうち直線に乗る割合。
+
+
+def _refine_display_book_edge(image, edge, y_start, y_end, cfg, width_px, tip_y=None):
+    """Fit the displayed right edge from dark gaps and persistent colour transitions."""
     h, w = image.shape[:2]
-    mid = (h - 1.0) / 2.0
-    info = {'accepted': False, 'raw_line_x_of_y': [slope, intercept],
-            'offset_px': 0.0, 'method': 'local_dark_seam_consensus'}
+    mid = (h-1)*.5
+    a, b = map(float, _line_params(edge, h))
+    info = dict(accepted=False, raw_line_x_of_y=[a,b], offset_px=0.,
+                method="right_seam_or_chroma_ransac")
+    def reject(reason):
+        info["reason"] = reason
+        return a,b,info
     if not cfg.edge_refine_enabled:
-        info['reason'] = 'disabled'
-        return slope, intercept, info
-    radius = int(cfg.edge_refine_radius_px)
-    # Use the unannotated RGB image, never the green mask overlay.
-    gray = cv2.GaussianBlur(_gray(image).astype(np.float32), (3, 3), 0.7)
-    ys = np.arange(max(2, int(np.ceil(y_start))), min(h-2, int(np.floor(y_end))+1), 2)
-    offsets = np.arange(-radius, radius+1, dtype=np.float32)
-    if len(ys) < 25:
-        info['reason'] = 'insufficient_rows'
-        return slope, intercept, info
-    base = slope * (ys-mid) + intercept
-    valid = (base-radius-6 >= 0) & (base+radius+6 < w-1)
-    ys, base = ys[valid], base[valid]
-    if len(ys) < 25:
-        info['reason'] = 'search_outside_image'
-        return slope, intercept, info
-    xx = (base[:, None]+offsets[None, :]).astype(np.float32)
-    yy = np.broadcast_to(ys[:, None], xx.shape).astype(np.float32).copy()
+        return reject("disabled")
+    span = float(width_px)*float(np.hypot(1.,a))
+    r = min(18, int(cfg.edge_refine_radius_px), int(.24*span))
+    if r < 4:
+        return reject("narrow_spine")
+    ys = np.arange(max(1,int(np.ceil(y_start))), min(h-1,int(y_end)+1),2)
+    base = a*(ys-mid)+b
+    visible = (base-r>=11)&(base+r+16<w)
+    if visible.sum()<35 or visible.mean()<.85:
+        return reject("insufficient_visible_rows")
+    ys,base = ys[visible],base[visible]
+    # Sample only unannotated pixels. Positive drop means light to dark.
+    offsets = np.arange(-r,r+1)
+    grid = (base[:,None]+offsets).astype(np.float32)
+    yy = np.broadcast_to(ys[:,None],grid.shape).astype(np.float32).copy()
+    gray = _gray(image).astype(np.float32)
     def sample(dx):
-        return cv2.remap(gray, xx+dx, yy, cv2.INTER_LINEAR)
-    center = sample(0)
-    left = (sample(-3)+sample(-5))*0.5
-    right = (sample(3)+sample(5))*0.5
-    # A seam should be darker than BOTH neighbours, unlike a single colour edge.
-    contrast = np.minimum(left-center, right-center)
-    evidence = np.maximum(contrast, 0)
-    # Aggregate in independent vertical blocks to suppress letters and logos.
-    blocks = np.array_split(evidence, 6, axis=0)
-    profiles = np.asarray([np.median(b, axis=0) for b in blocks])
-    scores = np.median(profiles, axis=0)
-    # Small prior discourages jumping to an unrelated nearby seam.
-    ranked = scores - 0.10*np.abs(offsets)
-    k = int(np.argmax(ranked))
-    alternative = np.abs(offsets-offsets[k]) > 3
-    second = float(np.max(ranked[alternative])) if np.any(alternative) else 0.0
-    support = float(np.mean(profiles[:, k] >= cfg.edge_refine_min_contrast))
-    info.update(candidate_offset_px=float(offsets[k]), contrast=float(scores[k]),
-                block_support=support, score_margin=float(ranked[k]-second),
-                sampled_rows=int(len(ys)))
-    if (scores[k] < cfg.edge_refine_min_contrast or support < 2/3
-            or ranked[k]-second < 2.0 or k in (0, len(offsets)-1)):
-        info['reason'] = 'weak_or_ambiguous_seam'
-        return slope, intercept, info
-    delta = float(offsets[k])
-    # Subpixel peak interpolation, bounded by neighbouring samples.
-    denom = float(scores[k-1]-2*scores[k]+scores[k+1])
-    if denom < -1e-6:
-        delta += float(np.clip(0.5*(scores[k-1]-scores[k+1])/denom, -.5, .5))
-    info.update(accepted=True, offset_px=delta,
-                refined_line_x_of_y=[slope, intercept+delta])
-    return slope, intercept+delta, info
+        return cv2.remap(gray,grid+dx,yy,cv2.INTER_LINEAR)
+    drop = sample(-1)-sample(1)
+    dark = np.minimum(sample(1),sample(2))
+    inside = (sample(-3)+sample(-4))*.5
+    recovery = np.maximum.reduce([sample(i) for i in (3,5,7,9,12,14)])-dark
+    threshold = float(cfg.edge_refine_min_contrast)
+    # Require a valley and an entry edge. Never select the rising far side.
+    score = np.where((inside-dark>=threshold)&(recovery>=threshold)&
+                     (drop>=threshold),drop,0.)
+    # Prefer the actual valley over a highlight or printing on the spine.
+    floor = np.minimum.reduce([sample(k) for k in (1,2,3)])
+    best = np.min(np.where(score>0,floor,np.inf),axis=1,keepdims=True)
+    score = np.where(floor<=best+12,score,0.)
+    # For rows without a dark seam, find a persistent change in chromaticity.
+    # Sample a narrow strip. Subtracting channel mean cancels neutral brightness steps.
+    has_seam = score.max(axis=1)>0
+    chroma_rows = np.zeros(len(ys),bool)
+    if not has_seam.all():
+        pad = 10
+        strip_x = (base[:,None]+np.arange(-r-pad,r+pad+1)).astype(np.float32)
+        strip_y = np.broadcast_to(ys[:,None],strip_x.shape).astype(np.float32).copy()
+        strip = cv2.remap(image,strip_x,strip_y,cv2.INTER_LINEAR).astype(np.float32)
+        chroma = strip-strip.mean(axis=2,keepdims=True)
+        def at(dx):
+            return chroma[:,pad+dx:pad+dx+len(offsets)]
+        def norm(v):
+            return np.sqrt(np.sum(v*v,axis=2))
+        left = (at(-2)+at(-3)+at(-4))/3
+        right = (at(2)+at(3)+at(4))/3
+        diff = right-left
+        strength = norm(diff)
+        grad = at(1)-at(-1)
+        local = norm(grad)
+        # The two sides must persist away from the edge. Reject thin printed
+        # stripes and the exit from a black gap (the adjacent book's edge).
+        stable = np.maximum(norm(left-at(-9)),norm(right-at(9)))
+        near = np.maximum(norm(left-at(-2)),norm(right-at(2)))
+        valid_color = ((strength>=max(16.,2*threshold)) &
+                       (local>=np.maximum(9.,.32*strength)) &
+                       (np.sum(grad*diff,axis=2)>.78*local*strength) &
+                       (stable<.36*strength+5) & (near<.24*strength+4) &
+                       (inside>20))
+        color_score = np.where(valid_color,local,0.)
+        chroma_rows = (~has_seam)&(color_score.max(axis=1)>0)
+        score[chroma_rows] = color_score[chroma_rows]
+        drop[chroma_rows] = local[chroma_rows]
+    ii = np.arange(len(ys))
+    k = score.argmax(1)
+    peak = score[ii,k]
+    rival = np.where(np.abs(offsets[None,:]-offsets[k,None])>3,score,0.).max(1)
+    ok = (peak>0)&(rival<.75*peak)&(k>0)&(k<len(offsets)-1)
+    info["candidate_rows"] = int(ok.sum())
+    if ok.sum()<2:
+        return reject("weak_or_ambiguous_right_edge")
+    i,j = ii[ok],k[ok]
+    l,c,u = drop[i,j-1],drop[i,j],drop[i,j+1]
+    sub = np.clip(.5*(l-u)/np.minimum(l-2*c+u,-1e-5),-.5,.5)
+    y = ys[ok].astype(float)
+    d = offsets[j]+sub
+    # Seeded two-point RANSAC on offsets from the tracked line.
+    p,q = np.random.default_rng(42).integers(0,len(y),(2,256))
+    far = np.abs(y[p]-y[q])>.35*np.ptp(ys)
+    p,q = p[far],q[far]
+    if not len(p):
+        return reject("short_baseline")
+    slopes = (d[q]-d[p])/(y[q]-y[p])
+    err = np.abs(d[None,:]-d[p,None]-slopes[:,None]*(y[None,:]-y[p,None]))
+    keep = err[(err<=2.0).sum(1).argmax()]<=2.0
+    if keep.sum()<2:
+        return reject("low_consensus")
+    da,db = _robust_line_slope(y[keep],d[keep])
+    residual = np.abs(d-(da*y+db))
+    support = np.zeros(len(ys),bool)
+    support[i] = residual<=2.0
+    ratio = float(support.mean())
+    nd = int((has_seam & support).sum())
+    nc = int((chroma_rows & support).sum())
+    source = "mixed" if nd and nc else ("color" if nc else "dark")
+    info.update(support_ratio=ratio, min_support=EDGE_MIN_SUPPORT, inliers=int(support.sum()),
+                dark_inliers=nd, color_inliers=nc, source=source)
+    if ratio < EDGE_MIN_SUPPORT:
+        return reject("low_support")
+    tip = float(tip_y) if tip_y is not None else h-1.
+    shift = float(da*tip+db)
+    limit = min(12.,r,.16*span)
+    extra = abs(da*(tip-ys[-1]))
+    visible_shift = max(abs(da*ys[0]+db),abs(da*ys[-1]+db))
+    info.update(candidate_tip_px=shift, slope_delta=float(da),
+                extension_px=float(extra), visible_shift_px=float(visible_shift),
+                standard_limit_px=float(limit), search_radius_px=r)
+    if abs(da)>.035:
+        return reject("slope_limit")
+    if extra>4:
+        return reject("extension_limit")
+    if max(abs(shift),visible_shift)>limit:
+        # Only allow a larger displacement when the extended baseline
+        # predicts the same TCP position from independent vertical regions.
+        if max(abs(shift),visible_shift)>min(r,.24*span):
+            return reject("width_limit")
+        if np.ptp(ys)<300:
+            return reject("large_shift_low_support")
+        votes = []
+        for group in np.array_split(np.arange(len(ys)), 3):
+            sel = np.isin(i,group) & (residual<=2.0)
+            if sel.sum()<15:
+                return reject("short_validation_block")
+            sa,sb = _robust_line_slope(y[sel],d[sel])
+            votes.append(float(sa*tip+sb))
+        info["block_tip_offsets_px"] = votes
+        if max(abs(v-shift) for v in votes)>2.5:
+            return reject("unstable_tip_prediction")
+        info["extended_validation"] = True
+    new_a,new_b = float(a+da),float(b+da*mid+db)
+    info.update(accepted=True,offset_px=new_b-b,tip_offset_px=shift,
+                refined_line_x_of_y=[new_a,new_b])
+    return new_a,new_b,info
 
 
 def _reference_comparison(frame, mask, fit, cfg, shot_dir, output_path,
@@ -687,10 +783,15 @@ def _reference_comparison(frame, mask, fit, cfg, shot_dir, output_path,
     if min(h - 1, int(np.floor(fitted_bottom))) - max(visible_start, int(np.ceil(fitted_top))) < 40:
         raise RuntimeError('Insufficient book edge coverage in visible bottom third')
 
+    tcp = tcp_projection or {'valid': False, 'error': 'TCP projection not supplied'}
+    if not tcp.get('valid'):
+        raise RuntimeError('TCP projection unavailable; cannot compute reprojection-only gap')
+
+    u_tip, tip_y = [float(v) for v in tcp['uv_display_px']]
     # Use only the actual visible image, not the extrapolated canvas.
     slope_cur, intercept_cur, edge_refinement = _refine_display_book_edge(
-        current, edge, max(visible_start, fitted_top),
-        min(h-1, fitted_bottom), cfg)
+        current, edge, max(h*.36, fitted_top+8),
+        min(h-1, fitted_bottom), cfg, fit["size_wh_px"][0], tip_y)
     print(f'[TRACK EDGE REFINE] {edge_refinement}')
 
 
@@ -706,11 +807,6 @@ def _reference_comparison(frame, mask, fit, cfg, shot_dir, output_path,
         signed_mm = float(signed_px * DISTANCE_CONVERSION_DEPTH_MM / fx)
         return signed_px, signed_mm
 
-    tcp = tcp_projection or {'valid': False, 'error': 'TCP projection not supplied'}
-    if not tcp.get('valid'):
-        raise RuntimeError('TCP projection unavailable; cannot compute reprojection-only gap')
-
-    u_tip, tip_y = [float(v) for v in tcp['uv_display_px']]
     gap_tcp_px, gap_tcp_mm = perp_gap_to_line(slope_cur, intercept_cur, u_tip, tip_y)
     raw_gap_px, raw_gap_mm = perp_gap_to_line(*edge_refinement['raw_line_x_of_y'], u_tip, tip_y)
     tip_parallel_intercept = float(u_tip - slope_cur * (tip_y - mid))
@@ -772,7 +868,7 @@ def _reference_comparison(frame, mask, fit, cfg, shot_dir, output_path,
 
     lines = [
         f'TCP reprojection gap: {abs(gap_tcp_mm):.2f} mm ({gap_tcp_mm:+.2f} signed)',
-        'GREEN tracked book-right / RED dashed TCP-parallel line / RED TCP point',
+        "GREEN book-right / RED TCP | " + (f"RGB refined {edge_refinement['source']} {edge_refinement['tip_offset_px']:+.2f}px at TCP" if edge_refinement['accepted'] else "tracking fallback: " + edge_refinement['reason']),
         f'TCP y={tip_y:.1f} px | fixed conversion depth: {DISTANCE_CONVERSION_DEPTH_MM:.0f} mm | fx={fx:.1f} px',
         'TCP dot = TCP origin unless TCP_TIP_OFFSET_TCP_MM is set',
     ]
@@ -1006,9 +1102,49 @@ class ReachingBookTracker:
             tcp_projection = _project_tcp_tip_for_display(rs, color_intrinsics, self.cfg)
             print(f'[TRACK TCP] {tcp_projection}')
 
+            # 嶋崎改良 開始：起動時のフレーム取得リトライ
             frames = None
-            for _ in range(4):
-                frames = align.process(pipe.wait_for_frames(timeout_ms=3000))
+            valid_count = 0
+            error_count = 0
+            deadline = time.monotonic() + 9.0
+
+            while valid_count < 4:
+                if self._stop.is_set():
+                    raise RuntimeError('Tracking startup cancelled')
+
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise RuntimeError('RealSense startup frame timeout')
+
+                try:
+                    raw = pipe.wait_for_frames(
+                        timeout_ms=max(1, min(3000, int(remaining * 1000)))
+                    )
+                    candidate = align.process(raw)
+
+                    if not candidate.get_color_frame() or not candidate.get_depth_frame():
+                        raise RuntimeError('Incomplete RGB/depth pair')
+
+                except RuntimeError as e:
+                    error_count += 1
+                    print(
+                        f'[TRACK STARTUP RETRY] '
+                        f'error={error_count}/3: {e}',
+                        flush=True,
+                    )
+                    if error_count >= 3:
+                        raise
+                    continue
+
+                frames = candidate
+                valid_count += 1
+
+            print(
+                f'[TRACK STARTUP OK] '
+                f'valid_frames={valid_count}, errors={error_count}',
+                flush=True,
+            )
+            # 嶋崎改良 終了
             color = frames.get_color_frame()
             depth = frames.get_depth_frame()
             if not color or not depth:

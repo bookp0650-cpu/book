@@ -192,8 +192,8 @@ J_ACC_1 = 2.0
 # defined position for retrieval
 SECOND_POSE_DX = 177.5
 #SECOND_POSE_DX = 227.5
-INSERT_DX = 90.0
-INSERT_DZ = 80.0
+INSERT_DX = 87.0
+INSERT_DZ = 87.0
 RETRIEVAL_DX = SECOND_POSE_DX + INSERT_DX
 PASS_POLL_DY = 500.0
 PASS_POLL_DX = -60.0
@@ -886,6 +886,7 @@ class XArm7:
         log_dir=None, 
         roll_deg=None,
         condition=None,
+        insert_dx_mm: float = INSERT_DX,
     ):
         """
         左右の書架への挿入中にJ1電流を監視する。
@@ -1327,29 +1328,36 @@ class XArm7:
         # ==================================================
         # 左右に応じた挿入動作を非同期で開始
         # ==================================================
-        if side == "right":
-            result = self.moveL_to_insert_right(
-                velocity=velocity,
-                acceleration=acceleration,
-                asynchronous=True,
-            )
+        insert_dx_mm = float(insert_dx_mm)
 
+        if not math.isfinite(insert_dx_mm) or insert_dx_mm <= 0:
+            raise ValueError("Invalid insert_dx_mm")
+
+        if side == "right":
+            dx = insert_dx_mm
             insertion_label = "右側書架への挿入"
 
         else:
-            result = self.moveL_to_insert_left(
-                velocity=velocity,
-                acceleration=acceleration,
-                asynchronous=True,
-            )
-
+            dx = -insert_dx_mm
             insertion_label = "左側書架への挿入"
+
+        print(
+            f"[HAND INSERT] "
+            f"side={side}, dX={dx:+.2f} mm"
+        )
+
+        result = self.moveL_relative(
+            [dx, 0.0, 0.0, 0.0, 0.0, 0.0],
+            velocity=velocity,
+            acceleration=acceleration,
+            asynchronous=True,
+        )
 
         check_result(
             insertion_label,
             result,
         )
-
+        
         start_time = time.monotonic()
         trigger_count = 0
         moving_detected = False
@@ -1713,8 +1721,8 @@ class XArm7:
 
     def moveL_to_storage_retract_z(
         self,
-        velocity: float = TCP_VEL_1,
-        acceleration: float = TCP_ACC_2,
+        velocity: float = 250,
+        acceleration: float = 100,
         asynchronous: bool = False,
     ):
         """
@@ -1748,26 +1756,27 @@ class XArm7:
             asynchronous=asynchronous,
         )
 
-
     def moveL_to_storage_insert_z_with_current_monitor(
-        self,
-        retry_capture_pose,
-        retry_reaching_x_mm: float,
-        velocity: float = TCP_VEL_1,
-        acceleration: float = TCP_ACC_2,
-        j1_threshold: float = 2.8,
-        j2_threshold: float = 5.1,
-        required_count: int = 1,
-        sample_interval: float = 0.02,
-        timeout: float = 10.0,
-        retry_x_offset_mm: float = 0.0,
-        retry_move_speed: float = 120.0,
-        retry_move_acceleration: float = 80.0,
-        log_dir=None,
-        roll_deg=None,
+            self,
+            retry_capture_pose,
+            retry_reaching_x_mm: float,
+            velocity: float = TCP_VEL_1,
+            acceleration: float = TCP_ACC_2,
+            j1_threshold: float = 2.8,
+            j2_threshold: float = 5.6,
+            required_count: int = 1,
+            sample_interval: float = 0.02,
+            timeout: float = 10.0,
+            retry_x_offset_mm: float = 0.0,
+            retry_move_speed: float = 120.0,
+            retry_move_acceleration: float = 80.0,
+            log_dir=None,
+            roll_deg=None,
+            j2_drop_threshold: float = 1.0,
+            j4_drop_threshold: float = 0.8,
     ):
         """
-        入庫用 -Z 挿入 + J1/J2電流監視
+        入庫用 -Z 挿入 + J1/J2上限・J2/J4低下監視
 
         電流閾値超過時:
           1. 挿入停止
@@ -1789,7 +1798,7 @@ class XArm7:
         import time
 
         arm = self.arm
-        
+
         current_log = []
         start_time = None
         log_origin = time.monotonic()
@@ -1819,6 +1828,9 @@ class XArm7:
                 *[None if v is None else abs(v) for v in values],
                 *[None if baseline is None or v is None or baseline[n] is None
                   else v - baseline[n] for n, v in enumerate(values)],
+                j2_drop_threshold, j4_drop_threshold,
+                None if baseline is None or values[1] is None else baseline[1] - values[1],
+                None if baseline is None or values[3] is None else baseline[3] - values[3],
             ])
 
         def save_current_log():
@@ -1839,6 +1851,8 @@ class XArm7:
                     *[f"j{n}_current_A" for n in range(1, 8)],
                     *[f"j{n}_abs_A" for n in range(1, 8)],
                     *[f"j{n}_delta_A" for n in range(1, 8)],
+                    "j2_drop_threshold_A", "j4_drop_threshold_A",
+                    "j2_drop_A", "j4_drop_A",
                     "roll_deg", "result", "detail",
                 ])
                 for row in current_log:
@@ -1852,6 +1866,17 @@ class XArm7:
             raise RuntimeError(
                 "xArmに接続されていません"
             )
+
+        for name, value in (
+                ("j1_threshold", j1_threshold),
+                ("j2_threshold", j2_threshold),
+                ("j2_drop_threshold", j2_drop_threshold),
+                ("j4_drop_threshold", j4_drop_threshold),
+                ("sample_interval", sample_interval),
+                ("timeout", timeout),
+        ):
+            if not math.isfinite(value) or value <= 0:
+                raise ValueError(f"{name} must be finite and positive")
 
         if required_count < 1:
             raise ValueError(
@@ -1876,8 +1901,8 @@ class XArm7:
         ]
 
         if not all(
-            math.isfinite(v)
-            for v in capture_pose
+                math.isfinite(v)
+                for v in capture_pose
         ):
             raise ValueError(
                 f"retry_capture_poseが不正です: "
@@ -1893,7 +1918,7 @@ class XArm7:
         )
 
         if not math.isfinite(
-            retry_reaching_x_mm
+                retry_reaching_x_mm
         ):
             raise ValueError(
                 "retry_reaching_x_mmが不正です: "
@@ -1904,8 +1929,8 @@ class XArm7:
         # SDK戻り値確認
         # ==================================================
         def check_result(
-            label,
-            result,
+                label,
+                result,
         ):
             if result is None:
                 return
@@ -1914,8 +1939,8 @@ class XArm7:
                 code = result
 
             elif isinstance(
-                result,
-                (tuple, list),
+                    result,
+                    (tuple, list),
             ):
                 if len(result) == 0:
                     code = 0
@@ -1937,32 +1962,14 @@ class XArm7:
         # ==================================================
         # J1電流
         # ==================================================
-        def get_j1_j2_current():
-            currents = arm.currents
-
-            if (
-                currents is None
-                or len(currents) < 7
-            ):
-                raise RuntimeError(
-                    "関節電流を取得できません: "
-                    f"{currents}"
-                )
-
-            j1 = float(currents[0])
-            j2 = float(currents[1])
-
-            if not math.isfinite(j1):
-                raise RuntimeError(
-                    f"J1電流値が不正です: {j1}"
-                )
-
-            if not math.isfinite(j2):
-                raise RuntimeError(
-                    f"J2電流値が不正です: {j2}"
-                )
-
-            return j1, j2, currents
+        def get_joint_currents():
+            raw = arm.currents
+            if raw is None or len(raw) < 7:
+                raise RuntimeError(f"関節電流を取得できません: {raw}")
+            currents = [float(v) for v in raw[:7]]
+            if not all(math.isfinite(v) for v in currents):
+                raise RuntimeError(f"関節電流値が不正です: {currents}")
+            return currents
 
         # ==================================================
         # 停止
@@ -2012,6 +2019,8 @@ class XArm7:
         # ==================================================
         def move_to_retry_recognition_pose():
 
+            if arm.error_code != 0 or not arm.connected:
+                raise RuntimeError("Controller error: automatic retreat prohibited")
             restart_position_control()
 
             current_pose = [
@@ -2028,8 +2037,8 @@ class XArm7:
 
             # ★ Xだけリーチング時の値に置換
             retry_target_pose[0] = (
-                retry_reaching_x_mm
-                + retry_x_offset_mm
+                    retry_reaching_x_mm
+                    + retry_x_offset_mm
             )
 
             print("")
@@ -2093,12 +2102,11 @@ class XArm7:
             # ==================================================
             # -Z挿入開始
             # ==================================================
-            if log_dir is not None:
-                try:
-                    baseline = [float(v) for v in list(arm.currents)[:7]]
-                    baseline += [None] * (7 - len(baseline))
-                except Exception:
-                    baseline = None
+            # ログ保存の有無によらず、挿入前の基準電流を必ず取得
+            baseline = get_joint_currents()
+            baseline[1] = 5.3
+            if arm.error_code != 0 or arm.state in (3, 4, 5):
+                raise RuntimeError("xArmが停止状態または異常状態です")
             record_current("baseline", baseline)
             start_time = time.monotonic()
             record_current("insert_command")
@@ -2120,6 +2128,8 @@ class XArm7:
 
             j1_trigger_count = 0
             j2_trigger_count = 0
+            j2_drop_count = 0
+            j4_drop_count = 0
             moving_detected = False
 
             max_j1_current_abs = 0.0
@@ -2131,8 +2141,8 @@ class XArm7:
             while True:
 
                 elapsed = (
-                    time.monotonic()
-                    - monitor_start_time
+                        time.monotonic()
+                        - monitor_start_time
                 )
 
                 if not arm.connected:
@@ -2149,7 +2159,14 @@ class XArm7:
                         f"error_code={error_code_before_stop}"
                     )
 
-                j1_current, j2_current, currents = get_j1_j2_current()
+                if arm.state in (3, 4, 5):
+                    record_current("controller_stopped")
+                    raise RuntimeError(f"xArm stopped externally: state={arm.state}")
+
+                currents = get_joint_currents()
+                j1_current, j2_current, j4_current = currents[0], currents[1], currents[3]
+                j2_drop = baseline[1] - j2_current
+                j4_drop = baseline[3] - j4_current
                 record_current("sample", currents, error_code=error_code_before_stop)
 
                 j1_current_abs = abs(j1_current)
@@ -2165,13 +2182,11 @@ class XArm7:
                     j2_current_abs,
                 )
 
-
                 # J1
                 if j1_current_abs > j1_threshold:
                     j1_trigger_count += 1
                 else:
                     j1_trigger_count = 0
-
 
                 # J2
                 if j2_current_abs > j2_threshold:
@@ -2179,27 +2194,34 @@ class XArm7:
                 else:
                     j2_trigger_count = 0
 
-
                 j1_triggered = (
-                    j1_trigger_count
-                    >= required_count
+                        j1_trigger_count
+                        >= required_count
                 )
 
                 j2_triggered = (
-                    j2_trigger_count
-                    >= required_count
+                        j2_trigger_count
+                        >= required_count
                 )
 
                 # ==================================================
                 # 電流超過
                 # ==================================================
-                if j1_triggered or j2_triggered:
-                    if j1_triggered and j2_triggered:
-                        trigger_joint = "J1+J2"
-                    elif j1_triggered:
-                        trigger_joint = "J1"
-                    else:
-                        trigger_joint = "J2"
+                j2_drop_count = j2_drop_count + 1 if j2_drop >= j2_drop_threshold else 0
+                j4_drop_count = j4_drop_count + 1 if j4_drop >= j4_drop_threshold else 0
+
+                triggers = []
+                if j1_triggered:
+                    triggers.append("J1")
+                if j2_triggered:
+                    triggers.append("J2")
+                if j2_drop_count >= required_count:
+                    triggers.append("J2_DROP")
+                if j4_drop_count >= required_count:
+                    triggers.append("J4_DROP")
+
+                if triggers:
+                    trigger_joint = "+".join(triggers)
 
                     print(
                         "[STORAGE INSERT] "
@@ -2218,7 +2240,13 @@ class XArm7:
                         f"threshold={j2_threshold:.3f}"
                     )
 
+                    print(f"J2 drop={j2_drop:+.3f}, threshold={j2_drop_threshold:.3f}")
+                    print(f"J4 drop={j4_drop:+.3f}, threshold={j4_drop_threshold:.3f}")
+                    result_detail = f"{trigger_joint}: J2 drop={j2_drop:.3f}, J4 drop={j4_drop:.3f}"
                     record_current(f"threshold_{trigger_joint}", currents)
+                    # 本体側の停止・異常を検知した場合は自動復帰しない
+                    if arm.error_code != 0 or arm.state in (3, 4, 5):
+                        raise RuntimeError("Controller stopped before software current stop")
                     result_reason = "current_threshold"
                     stop_motion()
 
@@ -2232,6 +2260,9 @@ class XArm7:
 
                         # どの関節で止まったか
                         "trigger_joint": trigger_joint,
+                        "j2_drop_A": float(j2_drop),
+                        "j4_drop_A": float(j4_drop),
+                        "j4_current": float(j4_current),
 
                         # J1
                         "j1_current": float(
@@ -2271,21 +2302,21 @@ class XArm7:
                 )
 
                 if isinstance(
-                    moving_result,
-                    bool,
+                        moving_result,
+                        bool,
                 ):
                     moving = (
                         moving_result
                     )
 
                 elif (
-                    isinstance(
-                        moving_result,
-                        (tuple, list),
-                    )
-                    and len(
-                        moving_result
-                    ) >= 2
+                        isinstance(
+                            moving_result,
+                            (tuple, list),
+                        )
+                        and len(
+                    moving_result
+                ) >= 2
                 ):
                     check_result(
                         "get_is_moving",
@@ -2299,12 +2330,16 @@ class XArm7:
                 else:
                     moving = None
 
+                if arm.error_code != 0 or arm.state in (3, 4, 5):
+                    record_current("controller_stopped", moving=moving)
+                    raise RuntimeError("Controller stopped during insertion")
+
                 if moving is True:
                     moving_detected = True
 
                 if (
-                    moving_detected
-                    and moving is False
+                        moving_detected
+                        and moving is False
                 ):
                     result_reason = "completed"
                     record_current("motion_completed", moving=False)
@@ -2322,9 +2357,9 @@ class XArm7:
                 # 短い移動でmoving=Trueを
                 # 取り逃した場合
                 if (
-                    elapsed >= 1.0
-                    and not moving_detected
-                    and moving is False
+                        elapsed >= 1.0
+                        and not moving_detected
+                        and moving is False
                 ):
                     result_reason = "completed"
                     record_current("motion_completed", moving=False)
@@ -2362,6 +2397,11 @@ class XArm7:
             result_reason = "exception"
             result_detail = f"{type(exc).__name__}: {exc}"
             record_current("exception")
+            if start_time is not None and arm.connected:
+                try:
+                    stop_motion()
+                except Exception as stop_exc:
+                    print(f"[STORAGE STOP ERROR] {stop_exc}")
             raise
         finally:
             try:
@@ -2820,7 +2860,7 @@ class XArm7:
                 + z_offset_mm
             ),
             float(curr[3]),
-            float(curr[4]),
+            float(np.radians(-79)),
             float(curr[5]+ d_roll_rad +calib_rad),
         ]
 

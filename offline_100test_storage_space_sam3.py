@@ -938,6 +938,10 @@ def create_roi(
     left_book_end: dict[str, Any] | None,
     right_book_end: dict[str, Any] | None,
     image_shape: tuple[int, int],
+    *,
+    # 嶋崎改良 開始：Bookend未検出時に外部から横ROIを指定できるようにする
+    horizontal_roi_override: tuple[int, int] | None = None,
+    # 嶋崎改良 終了
 ) -> tuple[list[int] | None, str | None, dict[str, Any]]:
     """Build four-point x ROI, then robust y ROI from overlapping spines."""
     details: dict[str, Any] = {
@@ -953,8 +957,11 @@ def create_roi(
         ),
         "coordinate_convention": "xyxy_half_open",
     }
-    if left_book_end is None and right_book_end is None:
+    # 嶋崎改良 開始：通常時は従来通り、横ROI指定時のみBookendなしで続行
+    if (left_book_end is None and right_book_end is None
+            and horizontal_roi_override is None):
         return None, "left_or_right_book_end_not_selected", details
+    # 嶋崎改良 終了
     if len(spine_masks) == 0:
         return None, "no_book_spine_masks", details
     height, width = image_shape
@@ -994,6 +1001,15 @@ def create_roi(
             "method": "image_right_edge",
             "selected_x": right_x,
         }
+    # 嶋崎改良 開始：横方向のみ指定値を使用し、縦方向は既存のIQR処理を使う
+    if horizontal_roi_override is not None:
+        left_x, right_x = horizontal_roi_override
+        details["horizontal_boundary_method"] = "held_book_margin_fallback"
+        # 仮の画像端情報を残さず、実際の横ROIは下で記録する。
+        details.pop("left_image_boundary", None)
+        details.pop("right_image_boundary", None)
+    # 嶋崎改良 終了
+
     x1 = int(np.clip(left_x, 0, width))
     x2 = int(np.clip(right_x, 0, width))
     details["horizontal_roi_x"] = [x1, x2]
@@ -1005,7 +1021,10 @@ def create_roi(
     details["right_book_end_x_boundary"] = (
         x2 if right_book_end is not None else None
     )
-    if left_book_end is None or right_book_end is None:
+    # 嶋崎改良：把持書籍フォールバックをBookend 1個の処理と混同しない
+    if horizontal_roi_override is None and (
+        left_book_end is None or right_book_end is None
+    ):
         side = "left" if left_book_end is not None else "right"
         details["horizontal_boundary_method"] = (
             "single book-end four-point boundary to opposite image edge"
@@ -2123,11 +2142,31 @@ def select_final_space(
         )
 
         ineligibility_reasons: list[str] = []
+
         if height_px < minimum_candidate_height:
             ineligibility_reasons.append("candidate_height_below_minimum")
+
         if book_bottom_side_width_px <= 0.0:
             ineligibility_reasons.append("book_bottom_side_width_is_zero")
+
+        # 嶋崎改良：逆向きの三角形を隙間候補から除外
+        if image_top_width_px < image_bottom_width_px:
+            ineligibility_reasons.append("invalid_triangle_direction")
+
         eligible = not ineligibility_reasons
+
+        # デバッグ用：全隙間候補の判定理由を表示
+        print(
+            f"[SPACE CANDIDATE] "
+            f"ID={space_id}, "
+            f"top={image_top_width_px:.2f}px, "
+            f"bottom={image_bottom_width_px:.2f}px, "
+            f"height={height_px}px, "
+            f"min_height={minimum_candidate_height}px, "
+            f"eligible={eligible}, "
+            f"reasons={ineligibility_reasons}"
+        )
+
         score = {
             "book_bottom_side_width_px": book_bottom_side_width_px,
             "book_bottom_minus_top_width_px": (

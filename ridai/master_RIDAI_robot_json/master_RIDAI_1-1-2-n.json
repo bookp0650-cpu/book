@@ -1,0 +1,439 @@
+[
+  {
+    "book_name": "ヴァンパイア騎士公式ファンブックX",
+    "display_name": "白泉社",
+    "SPEC_1": "樋野まつり",
+    "ISBN_number": "9784592186953",
+    "bookshelf_ID": "1-1-2-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "彼はトモダチ",
+    "display_name": "講談社",
+    "SPEC_1": "吉岡李々子",
+    "SPEC_2": "5",
+    "ISBN_number": "9784063416299",
+    "bookshelf_ID": "1-1-2-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "なるこう飼育部039(オーサンキュー)!",
+    "display_name": "集英社",
+    "SPEC_1": "藤乃えみ",
+    "ISBN_number": "9784088451855",
+    "bookshelf_ID": "1-1-2-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ヴァイオレット・エヴァーガーデン",
+    "display_name": "KAエスマ文庫",
+    "SPEC_1": "暁佳奈",
+    "ISBN_number": "9784907064433",
+    "bookshelf_ID": "1-1-2-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "デトロイト・メタル・シティ",
+    "display_name": "白泉社",
+    "SPEC_1": "若杉公徳",
+    "SPEC_2": "1",
+    "ISBN_number": "9784592143512",
+    "bookshelf_ID": "1-1-2-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ドラゴンボール",
+    "display_name": "集英社",
+    "SPEC_1": "鳥山明",
+    "SPEC_2": "24",
+    "ISBN_number": "9784088514147",
+    "bookshelf_ID": "1-1-2-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "君に届け",
+    "display_name": "集英社",
+    "SPEC_1": "椎名軽穂",
+    "SPEC_2": "5",
+    "ISBN_number": "9784088462370",
+    "bookshelf_ID": "1-1-2-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "高校デビュー",
+    "display_name": "集英社",
+    "SPEC_1": "河原和音",
+    "SPEC_2": "6",
+    "ISBN_number": "9784088460512",
+    "bookshelf_ID": "1-1-2-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "xxxHolic",
+    "display_name": "講談社",
+    "SPEC_1": "CLAMP",
+    "SPEC_2": "8",
+    "ISBN_number": "9784063721287",
+    "bookshelf_ID": "1-1-2-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "おおきく振りかぶって. v",
+    "display_name": "講談社",
+    "SPEC_1": "ひぐちアサ",
+    "SPEC_2": "2",
+    "ISBN_number": "9784063143539",
+    "bookshelf_ID": "1-1-2-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "プリンシパル",
+    "display_name": "集英社",
+    "SPEC_1": "いくえみ綾",
+    "SPEC_2": "2",
+    "ISBN_number": "9784088466804",
+    "bookshelf_ID": "1-1-2-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "これは経費で落ちません!",
+    "display_name": "集英社オレンジ文庫",
+    "SPEC_1": "青木祐子",
+    "SPEC_2": "10",
+    "ISBN_number": "9784086804790",
+    "bookshelf_ID": "1-1-2-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "銀魂",
+    "display_name": "集英社",
+    "SPEC_1": "空知英秋",
+    "SPEC_2": "12",
+    "ISBN_number": "9784088740409",
+    "bookshelf_ID": "1-1-2-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "僕の初恋をキミに捧ぐ",
+    "display_name": "小学館",
+    "SPEC_1": "青木琴美",
+    "SPEC_2": "7",
+    "ISBN_number": "9784091310200",
+    "bookshelf_ID": "1-1-2-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "男遊郭",
+    "display_name": "KADOKAWA",
+    "SPEC_1": "Hs",
+    "ISBN_number": "9784047305472",
+    "bookshelf_ID": "1-1-2-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "月刊少女野崎くん",
+    "display_name": "スクウェア・エニックス",
+    "SPEC_1": "椿いづみ",
+    "SPEC_2": "5",
+    "ISBN_number": "9784757543539",
+    "bookshelf_ID": "1-1-2-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "高校デビュー",
+    "display_name": "集英社",
+    "SPEC_1": "河原和音",
+    "SPEC_2": "10",
+    "ISBN_number": "9784088462493",
+    "bookshelf_ID": "1-1-2-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "彼はトモダチ",
+    "display_name": "講談社",
+    "SPEC_1": "吉岡李々子",
+    "SPEC_2": "6",
+    "ISBN_number": "9784063416572",
+    "bookshelf_ID": "1-1-2-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "君に届け",
+    "display_name": "集英社",
+    "SPEC_1": "椎名軽穂",
+    "SPEC_2": "8",
+    "ISBN_number": "9784088463568",
+    "bookshelf_ID": "1-1-2-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "Boysエステ",
+    "display_name": "講談社",
+    "SPEC_1": "真崎総子",
+    "SPEC_2": "6",
+    "ISBN_number": "9784063654547",
+    "bookshelf_ID": "1-1-2-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ドラゴンボール",
+    "display_name": "集英社",
+    "SPEC_1": "鳥山明",
+    "SPEC_2": "16",
+    "ISBN_number": "9784088516134",
+    "bookshelf_ID": "1-1-2-3",
+    "book_width": "14"
+  },
+  {
+    "book_name": "刷ったもんだ!",
+    "display_name": "講談社",
+    "SPEC_1": "染谷みのる",
+    "SPEC_2": "01",
+    "ISBN_number": "9784065197585",
+    "bookshelf_ID": "1-1-2-3",
+    "book_width": "14"
+  },
+  {
+    "book_name": "僕の初恋をキミに捧ぐ",
+    "display_name": "小学館",
+    "SPEC_1": "青木琴美",
+    "SPEC_2": "9",
+    "ISBN_number": "9784091313485",
+    "bookshelf_ID": "1-1-2-3",
+    "book_width": "14"
+  },
+  {
+    "book_name": "キミのとなりで青春中。",
+    "display_name": "小学館",
+    "SPEC_1": "藤沢志月",
+    "SPEC_2": "3",
+    "ISBN_number": "9784091326775",
+    "bookshelf_ID": "1-1-2-3",
+    "book_width": "14"
+  },
+  {
+    "book_name": "Boysエステ",
+    "display_name": "講談社",
+    "SPEC_1": "真崎総子",
+    "SPEC_2": "4",
+    "ISBN_number": "9784063653854",
+    "bookshelf_ID": "1-1-2-3",
+    "book_width": "14"
+  },
+  {
+    "book_name": "外資のオキテ",
+    "display_name": "角川文庫",
+    "SPEC_1": "泉ハナ",
+    "ISBN_number": "9784041059456",
+    "bookshelf_ID": "1-1-2-3",
+    "book_width": "14"
+  },
+  {
+    "book_name": "これは経費で落ちません！ 11 ～経理部の森若さん～",
+    "display_name": "集英社オレンジ文庫",
+    "SPEC_1": "青木祐子 著 uki イラスト",
+    "ISBN_number": "9784086805261",
+    "bookshelf_ID": "1-1-2-3",
+    "book_width": "14"
+  },
+  {
+    "book_name": "銀魂",
+    "display_name": "集英社",
+    "SPEC_1": "空知英秋",
+    "SPEC_2": "5",
+    "ISBN_number": "9784088736976",
+    "bookshelf_ID": "1-1-2-3",
+    "book_width": "14"
+  },
+  {
+    "book_name": "彼はトモダチ",
+    "display_name": "講談社",
+    "SPEC_1": "吉岡李々子",
+    "SPEC_2": "4",
+    "ISBN_number": "9784063416138",
+    "bookshelf_ID": "1-1-2-3",
+    "book_width": "14"
+  },
+  {
+    "book_name": "君に届け",
+    "display_name": "集英社",
+    "SPEC_1": "椎名軽穂",
+    "SPEC_2": "9",
+    "ISBN_number": "9784088464404",
+    "bookshelf_ID": "1-1-2-3",
+    "book_width": "14"
+  },
+  {
+    "book_name": "君に届け",
+    "display_name": "集英社",
+    "SPEC_1": "椎名軽穂",
+    "SPEC_2": "10",
+    "ISBN_number": "9784088464817",
+    "bookshelf_ID": "1-1-2-4",
+    "book_width": "14"
+  },
+  {
+    "book_name": "最後の恋",
+    "display_name": "新潮文庫",
+    "SPEC_1": "阿川佐和子1953- 角田光代1967- 沢村凛",
+    "ISBN_number": "9784101201238",
+    "bookshelf_ID": "1-1-2-4",
+    "book_width": "14"
+  },
+  {
+    "book_name": "光媒の花",
+    "display_name": "集英社文庫",
+    "SPEC_1": "道尾秀介",
+    "ISBN_number": "9784087468915",
+    "bookshelf_ID": "1-1-2-4",
+    "book_width": "14"
+  },
+  {
+    "book_name": "過ぎ去りし王国の城",
+    "display_name": "角川文庫",
+    "SPEC_1": "宮部みゆき",
+    "ISBN_number": "9784041064344",
+    "bookshelf_ID": "1-1-2-4",
+    "book_width": "14"
+  },
+  {
+    "book_name": "弥生、三月",
+    "display_name": "徳間文庫",
+    "SPEC_1": "遊川和彦1955- 南々井梢",
+    "ISBN_number": "9784198945367",
+    "bookshelf_ID": "1-1-2-4",
+    "book_width": "14"
+  },
+  {
+    "book_name": "銀魂",
+    "display_name": "集英社",
+    "SPEC_1": "空知英秋",
+    "SPEC_2": "20",
+    "ISBN_number": "9784088744247",
+    "bookshelf_ID": "1-1-2-4",
+    "book_width": "14"
+  },
+  {
+    "book_name": "Boysエステ",
+    "display_name": "講談社",
+    "SPEC_1": "真崎総子",
+    "SPEC_2": "3",
+    "ISBN_number": "9784063653557",
+    "bookshelf_ID": "1-1-2-4",
+    "book_width": "14"
+  },
+  {
+    "book_name": "銀魂",
+    "display_name": "集英社",
+    "SPEC_1": "空知英秋",
+    "SPEC_2": "13",
+    "ISBN_number": "9784088741307",
+    "bookshelf_ID": "1-1-2-4",
+    "book_width": "14"
+  },
+  {
+    "book_name": "キミのとなりで青春中。",
+    "display_name": "小学館",
+    "SPEC_1": "藤沢志月",
+    "SPEC_2": "1",
+    "ISBN_number": "9784091321589",
+    "bookshelf_ID": "1-1-2-4",
+    "book_width": "14"
+  },
+  {
+    "book_name": "僕の初恋をキミに捧ぐ",
+    "display_name": "小学館",
+    "SPEC_1": "青木琴美",
+    "SPEC_2": "12",
+    "ISBN_number": "9784091318442",
+    "bookshelf_ID": "1-1-2-4",
+    "book_width": "14"
+  },
+  {
+    "book_name": "王様の葬儀店",
+    "display_name": "白泉社",
+    "SPEC_1": "八島時",
+    "ISBN_number": "9784592191896",
+    "bookshelf_ID": "1-1-2-5",
+    "book_width": "14"
+  },
+  {
+    "book_name": "銀魂",
+    "display_name": "集英社",
+    "SPEC_1": "空知英秋",
+    "SPEC_2": "16",
+    "ISBN_number": "9784088742946",
+    "bookshelf_ID": "1-1-2-5",
+    "book_width": "14"
+  },
+  {
+    "book_name": "Boysエステ",
+    "display_name": "講談社",
+    "SPEC_1": "真崎総子",
+    "SPEC_2": "7",
+    "ISBN_number": "9784063654776",
+    "bookshelf_ID": "1-1-2-5",
+    "book_width": "14"
+  },
+  {
+    "book_name": "君に届け",
+    "display_name": "集英社",
+    "SPEC_1": "椎名軽穂",
+    "SPEC_2": "11",
+    "ISBN_number": "9784088465395",
+    "bookshelf_ID": "1-1-2-5",
+    "book_width": "14"
+  },
+  {
+    "book_name": "屍鬼",
+    "display_name": "集英社文庫",
+    "SPEC_1": "藤崎竜",
+    "SPEC_2": "6",
+    "ISBN_number": "9784086196420",
+    "bookshelf_ID": "1-1-2-5",
+    "book_width": "14"
+  },
+  {
+    "book_name": "何が困るかって",
+    "display_name": "創元推理文庫",
+    "SPEC_1": "坂木司",
+    "ISBN_number": "9784488457051",
+    "bookshelf_ID": "1-1-2-5",
+    "book_width": "14"
+  },
+  {
+    "book_name": "暗殺教室",
+    "display_name": "集英社",
+    "SPEC_1": "松井優征",
+    "SPEC_2": "6",
+    "ISBN_number": "9784088708218",
+    "bookshelf_ID": "1-1-2-5",
+    "book_width": "14"
+  },
+  {
+    "book_name": "バイ・アンド・バイ",
+    "display_name": "集英社",
+    "SPEC_1": "いくえみ綾",
+    "ISBN_number": "9784088461083",
+    "bookshelf_ID": "1-1-2-5",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ドラゴンボール",
+    "display_name": "集英社",
+    "SPEC_1": "鳥山明",
+    "SPEC_2": "17",
+    "ISBN_number": "9784088516141",
+    "bookshelf_ID": "1-1-2-5",
+    "book_width": "14"
+  },
+  {
+    "book_name": "僕の初恋をキミに捧ぐ",
+    "display_name": "小学館",
+    "SPEC_1": "青木琴美",
+    "SPEC_2": "8",
+    "ISBN_number": "9784091311306",
+    "bookshelf_ID": "1-1-2-5",
+    "book_width": "14"
+  }
+]

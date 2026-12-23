@@ -198,11 +198,11 @@ def get_barcode_motion_params(
         # 500mm未満：従来の比例式
         ratio = h / 1100.0
 
-        switch_velocity = 0.5 + (2.0 - 0.5) * ratio
-        switch_acceleration = 1.0 + (4.0 - 1.0) * ratio
+        switch_velocity = 0.4 + (0.71 - 0.4) * (h / 500.0)
+        switch_acceleration = 0.8 + (1.42 - 0.8) * (h / 500.0)
 
-        movel_velocity = 180.0 + (440.0 - 180.0) * ratio
-        movel_acceleration = 180.0 + (440.0 - 180.0) * ratio
+        movel_velocity = 180.0 + (268.0 - 180.0) * (h / 500.0)
+        movel_acceleration = 180.0 + (268.0 - 180.0) * (h / 500.0)
 
     else:
         # 500mm以上：高速設定で一定
@@ -501,7 +501,7 @@ def book_barcode_sequence(
                 barcode_perception(
                     barcode_number_input,
                     color_frame,
-                    debug_dir=preprocess_dir,
+                    debug_dir=None,
                 )
             )
 
@@ -759,8 +759,8 @@ def book_barcode_sequence(
         # アーム移動中も常時readする
         # ==================================
         camera = DepstechStream(
-            width=3840,
-            height=2160,
+            width=1920,
+            height=1080,
             fps=30,
             buffer_size=5,
         )

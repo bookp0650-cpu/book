@@ -1,0 +1,436 @@
+[
+  {
+    "book_name": "あたしンち",
+    "display_name": "メディアファクトリー",
+    "SPEC_1": "けらえいこ",
+    "SPEC_2": "3",
+    "ISBN_number": "9784889914283",
+    "bookshelf_ID": "1-1-1-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "大奥",
+    "display_name": "白泉社",
+    "SPEC_1": "よしながふみ",
+    "SPEC_2": "9",
+    "ISBN_number": "9784592143093",
+    "bookshelf_ID": "1-1-1-1",
+    "book_width": "14"
+  },
+
+
+  {
+    "book_name": "美女でナイト!",
+    "display_name": "小学館",
+    "SPEC_1": "和央明",
+    "SPEC_2": "2",
+    "ISBN_number": "9784091378897",
+    "bookshelf_ID": "1-1-1-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "捨てられた勇者は魔王となりて死に戻る",
+    "display_name": "モンスター文庫",
+    "SPEC_1": "悠島蘭",
+    "SPEC_2": "3",
+    "ISBN_number": "9784575752267",
+    "bookshelf_ID": "1-1-1-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "忘却バッテリー",
+    "display_name": "集英社",
+    "SPEC_1": "みかわ絵子",
+    "SPEC_2": "9",
+    "ISBN_number": "9784088826172",
+    "bookshelf_ID": "1-1-1-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ストーブ列車殺人事件",
+    "display_name": "双葉社",
+    "SPEC_1": "西村京太郎",
+    "ISBN_number": "9784575008036",
+    "bookshelf_ID": "1-1-1-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ママレード・ボーイlittle",
+    "display_name": "集英社",
+    "SPEC_1": "吉住渉",
+    "SPEC_2": "1",
+    "ISBN_number": "9784088451367",
+    "bookshelf_ID": "1-1-1-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ヤマトナデシコ七変化",
+    "display_name": "講談社",
+    "SPEC_1": "はやかわともこ",
+    "SPEC_2": "5",
+    "ISBN_number": "9784063412871",
+    "bookshelf_ID": "1-1-1-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "キミのとなりで青春中。",
+    "display_name": "小学館",
+    "SPEC_1": "藤沢志月",
+    "SPEC_2": "4",
+    "ISBN_number": "9784091331144",
+    "bookshelf_ID": "1-1-1-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ダウト!!",
+    "display_name": "小学館",
+    "SPEC_1": "和泉かねよし",
+    "SPEC_2": "2",
+    "ISBN_number": "9784091372307",
+    "bookshelf_ID": "1-1-1-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ヤマトナデシコ七変化",
+    "display_name": "講談社",
+    "SPEC_1": "はやかわともこ",
+    "SPEC_2": "6",
+    "ISBN_number": "9784063413175",
+    "bookshelf_ID": "1-1-1-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "彼はトモダチ",
+    "display_name": "講談社",
+    "SPEC_1": "吉岡李々子",
+    "SPEC_2": "2",
+    "ISBN_number": "9784063415810",
+    "bookshelf_ID": "1-1-1-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ドラゴンボール",
+    "display_name": "集英社",
+    "SPEC_1": "鳥山明",
+    "SPEC_2": "8",
+    "ISBN_number": "9784088518381",
+    "bookshelf_ID": "1-1-1-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "私がいてもいなくても",
+    "display_name": "集英社",
+    "SPEC_1": "いくえみ綾",
+    "SPEC_2": "1",
+    "ISBN_number": "9784088474557",
+    "bookshelf_ID": "1-1-1-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "蝶々雲",
+    "display_name": "小学館",
+    "SPEC_1": "芦原妃名子",
+    "ISBN_number": "9784091307293",
+    "bookshelf_ID": "1-1-1-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "僕等がいた",
+    "display_name": "小学館",
+    "SPEC_1": "小畑友紀",
+    "SPEC_2": "14",
+    "ISBN_number": "9784091333902",
+    "bookshelf_ID": "1-1-1-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "GTO",
+    "display_name": "講談社",
+    "SPEC_1": "藤沢とおる",
+    "SPEC_2": "12",
+    "ISBN_number": "9784063127270",
+    "bookshelf_ID": "1-1-1-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "浦安鉄筋家族",
+    "display_name": "秋田書店",
+    "SPEC_1": "浜岡賢次",
+    "SPEC_2": "11",
+    "ISBN_number": "9784253054447",
+    "bookshelf_ID": "1-1-1-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "蜩ノ記",
+    "display_name": "祥伝社文庫",
+    "SPEC_1": "葉室麟",
+    "ISBN_number": "9784396338909",
+    "bookshelf_ID": "1-1-1-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "あっさりショコラ",
+    "display_name": "集英社",
+    "SPEC_1": "いくえみ綾",
+    "ISBN_number": "9784088477466",
+    "bookshelf_ID": "1-1-1-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "GIANT KILLING",
+    "display_name": "講談社",
+    "SPEC_1": "ツジトモ",
+    "SPEC_2": "41",
+    "ISBN_number": "9784063886177",
+    "bookshelf_ID": "1-1-1-3",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ベイビィ★love",
+    "display_name": "集英社",
+    "SPEC_1": "椎名あゆみ",
+    "SPEC_2": "1",
+    "ISBN_number": "9784088538518",
+    "bookshelf_ID": "1-1-1-3",
+    "book_width": "14"
+  },
+  {
+    "book_name": "老後の資金がありません",
+    "display_name": "中公文庫",
+    "SPEC_1": "垣谷美雨",
+    "ISBN_number": "9784122065574",
+    "bookshelf_ID": "1-1-1-3",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ハチミツにはつこい",
+    "display_name": "小学館",
+    "SPEC_1": "水瀬藍",
+    "SPEC_2": "7",
+    "ISBN_number": "9784091357878",
+    "bookshelf_ID": "1-1-1-3",
+    "book_width": "14"
+  },
+  {
+    "book_name": "新・のび太の大魔境",
+    "display_name": "小学館",
+    "SPEC_1": "藤子不二雄F",
+    "ISBN_number": "9784091418081",
+    "bookshelf_ID": "1-1-1-3",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ブラッディ✝メアリー",
+    "display_name": "KADOKAWA",
+    "SPEC_1": "サマミヤアカザ",
+    "SPEC_2": "4",
+    "ISBN_number": "9784041027745",
+    "bookshelf_ID": "1-1-1-3",
+    "book_width": "14"
+  },
+  {
+    "book_name": "彼はトモダチ",
+    "display_name": "講談社",
+    "SPEC_1": "吉岡李々子",
+    "SPEC_2": "3",
+    "ISBN_number": "9784063415933",
+    "bookshelf_ID": "1-1-1-3",
+    "book_width": "14"
+  },
+  {
+    "book_name": "xxxHolic",
+    "display_name": "講談社",
+    "SPEC_1": "CLAMP",
+    "SPEC_2": "2",
+    "ISBN_number": "9784063347906",
+    "bookshelf_ID": "1-1-1-3",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ストロボ・エッジ",
+    "display_name": "集英社",
+    "SPEC_1": "咲坂伊緒",
+    "SPEC_2": "4",
+    "ISBN_number": "9784088463575",
+    "bookshelf_ID": "1-1-1-3",
+    "book_width": "14"
+  },
+  {
+    "book_name": "バルバラ異界",
+    "display_name": "小学館",
+    "SPEC_1": "萩尾望都",
+    "SPEC_2": "1",
+    "ISBN_number": "9784091670410",
+    "bookshelf_ID": "1-1-1-4",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ポーの一族",
+    "display_name": "小学館",
+    "SPEC_1": "",
+    "SPEC_2": "4",
+    "ISBN_number": "9784091780096",
+    "bookshelf_ID": "1-1-1-4",
+    "book_width": "14"
+  },
+  {
+    "book_name": "マージナル",
+    "display_name": "小学館",
+    "SPEC_1": "萩尾望都",
+    "SPEC_2": "2",
+    "ISBN_number": "9784091780423",
+    "bookshelf_ID": "1-1-1-4",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ブラッディ✝メアリー",
+    "display_name": "KADOKAWA",
+    "SPEC_1": "サマミヤアカザ",
+    "SPEC_2": "5",
+    "ISBN_number": "9784041031186",
+    "bookshelf_ID": "1-1-1-4",
+    "book_width": "14"
+  },
+  {
+    "book_name": "xxxHolic",
+    "display_name": "講談社",
+    "SPEC_1": "CLAMP",
+    "SPEC_2": "1",
+    "ISBN_number": "9784063347524",
+    "bookshelf_ID": "1-1-1-4",
+    "book_width": "14"
+  },
+  {
+    "book_name": "もう二度ときみに会えないと思ってた",
+    "display_name": "講談社X文庫. Teen's heart",
+    "SPEC_1": "小林深雪",
+    "ISBN_number": "9784061997653",
+    "bookshelf_ID": "1-1-1-4",
+    "book_width": "14"
+  },
+  {
+    "book_name": "総長さま、溺愛中につき。",
+    "display_name": "ケータイ小説文庫",
+    "SPEC_1": "あいら",
+    "SPEC_2": "4",
+    "ISBN_number": "9784813709398",
+    "bookshelf_ID": "1-1-1-4",
+    "book_width": "14"
+  },
+  {
+    "book_name": "君に届け",
+    "display_name": "集英社",
+    "SPEC_1": "椎名軽穂",
+    "SPEC_2": "12",
+    "ISBN_number": "9784088465685",
+    "bookshelf_ID": "1-1-1-4",
+    "book_width": "14"
+  },
+  {
+    "book_name": "おおきく振りかぶって. v",
+    "display_name": "講談社",
+    "SPEC_1": "ひぐちアサ",
+    "SPEC_2": "1",
+    "ISBN_number": "9784063143423",
+    "bookshelf_ID": "1-1-1-4",
+    "book_width": "14"
+  },
+  {
+    "book_name": "デトロイト・メタル・シティ",
+    "display_name": "白泉社",
+    "SPEC_1": "若杉公徳",
+    "SPEC_2": "6",
+    "ISBN_number": "9784592143567",
+    "bookshelf_ID": "1-1-1-4",
+    "book_width": "14"
+  },
+  {
+    "book_name": "キミのとなりで青春中。",
+    "display_name": "小学館",
+    "SPEC_1": "藤沢志月",
+    "SPEC_2": "8",
+    "ISBN_number": "9784091340382",
+    "bookshelf_ID": "1-1-1-5",
+    "book_width": "14"
+  },
+  {
+    "book_name": "おおきく振りかぶって. v",
+    "display_name": "講談社",
+    "SPEC_1": "ひぐちアサ",
+    "SPEC_2": "4",
+    "ISBN_number": "9784063143843",
+    "bookshelf_ID": "1-1-1-5",
+    "book_width": "14"
+  },
+  {
+    "book_name": "高校デビュー",
+    "display_name": "集英社",
+    "SPEC_1": "河原和音",
+    "SPEC_2": "12",
+    "ISBN_number": "9784088463254",
+    "bookshelf_ID": "1-1-1-5",
+    "book_width": "14"
+  },
+  {
+    "book_name": "春日坂高校漫画研究部. 第2号",
+    "display_name": "角川ビーンズ文庫",
+    "SPEC_1": "あずまの章",
+    "ISBN_number": "9784041012543",
+    "bookshelf_ID": "1-1-1-5",
+    "book_width": "14"
+  },
+  {
+    "book_name": "xxxHolic",
+    "display_name": "講談社",
+    "SPEC_1": "CLAMP",
+    "SPEC_2": "6",
+    "ISBN_number": "9784063720150",
+    "bookshelf_ID": "1-1-1-5",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ポーの一族",
+    "display_name": "小学館",
+    "SPEC_1": "",
+    "SPEC_2": "2",
+    "ISBN_number": "9784091780072",
+    "bookshelf_ID": "1-1-1-5",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ヴァイオレット・エヴァーガーデン",
+    "display_name": "KAエスマ文庫",
+    "SPEC_1": "暁佳奈",
+    "ISBN_number": "9784907064440",
+    "bookshelf_ID": "1-1-1-5",
+    "book_width": "14"
+  },
+  {
+    "book_name": "デトロイト・メタル・シティ",
+    "display_name": "白泉社",
+    "SPEC_1": "若杉公徳",
+    "SPEC_2": "4",
+    "ISBN_number": "9784592143543",
+    "bookshelf_ID": "1-1-1-5",
+    "book_width": "14"
+  },
+  {
+    "book_name": "君に届け",
+    "display_name": "集英社",
+    "SPEC_1": "椎名軽穂",
+    "SPEC_2": "2",
+    "ISBN_number": "9784088460949",
+    "bookshelf_ID": "1-1-1-5",
+    "book_width": "14"
+  },
+  {
+    "book_name": "私がいてもいなくても",
+    "display_name": "集英社",
+    "SPEC_1": "いくえみ綾",
+    "SPEC_2": "3",
+    "ISBN_number": "9784088475721",
+    "bookshelf_ID": "1-1-1-5",
+    "book_width": "14"
+  }
+]

@@ -43,7 +43,7 @@ POSITION_THRESHOLD = cfg.thresh.pos
 
 try:
 
-    dxl = Dynamixel("/dev/ttyUSB0", 57600)
+    dxl = Dynamixel("/dev/serial/by-id/usb-FTDI_USB__-__Serial_Converter_FTAO4YOZ-if00-port0", 57600)
     kb = kbhit.KBHit()
     time.sleep(0.5)
 

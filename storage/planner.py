@@ -1342,10 +1342,87 @@ def evaluate_storage_capture_candidate(
         planning_error=planning_error,
     )
 
+# 嶋崎改良 開始：実際にBookendと隣接する候補だけ優先度を下げる
+def _storage_capture_bookend_status(candidate: StorageCaptureCandidate) -> str:
+    """Return bookend_adjacent, non_bookend, or unknown for the selected gap."""
+    if candidate.result is None:
+        return "unknown"
+    metadata = candidate.result[2]
+    recognition = metadata.get("_storage_recognition_result")
+    if recognition is None:
+        return "unknown"
+
+    selected_id = metadata.get("selected_space_id")
+    selected_space = getattr(recognition, "selected_space", None)
+    if selected_id is None or not isinstance(selected_space, dict):
+        return "unknown"
+    if selected_space.get("space_id") != selected_id:
+        return "unknown"
+
+    pair_id = selected_space.get("obstacle_pair_id")
+    if pair_id is None:
+        return "unknown"
+
+    roi_details = getattr(recognition, "roi_determination", {}) or {}
+    for pair in getattr(recognition, "obstacle_pairs", ()) or ():
+        if pair.get("pair_id") != pair_id:
+            continue
+
+        statuses = []
+        for obstacle_type in (
+            pair.get("left_obstacle_type"),
+            pair.get("right_obstacle_type"),
+        ):
+            if obstacle_type == "book_spine":
+                statuses.append(False)
+                continue
+
+            if obstacle_type == "roi_left_boundary":
+                side = "left"
+            elif obstacle_type == "roi_right_boundary":
+                side = "right"
+            else:
+                statuses.append(None)
+                continue
+
+            # ROIの仮想境界とBookendを区別する。
+            # Bookendが存在する側に隣接する候補だけを低優先とする。
+            attr = f"{side}_book_end"
+            if not hasattr(recognition, attr):
+                statuses.append(None)
+                continue
+
+            bookend = getattr(recognition, attr)
+            if bookend is None:
+                # Bookendなしの画像端・把持書籍マージン端は低優先にしない。
+                statuses.append(False)
+                continue
+
+            # Bookend検出後でも、明示的に画像端へフォールバックして
+            # Bookend由来の境界を使っていない場合は隣接とみなさない。
+            if (
+                roi_details.get(f"{side}_image_boundary") is not None
+                and roi_details.get(f"{side}_book_end_x_boundary") is None
+            ):
+                statuses.append(False)
+            else:
+                statuses.append(True)
+
+        if any(value is True for value in statuses):
+            return "bookend_adjacent"
+        if all(value is False for value in statuses):
+            return "non_bookend"
+        return "unknown"
+
+    # 隣接関係が確認できない候補をBookend隣接とは断定しない。
+    return "unknown"
+# 嶋崎改良 終了
+
+
 def select_best_storage_capture(
     candidates: list[StorageCaptureCandidate],
 ) -> tuple[StorageCaptureCandidate, str]:
-    """Choose a usable view by physical width, coverage, then stable order."""
+    """Prefer gaps not adjacent to Bookend, then width, height and stable order."""
     usable = sorted(
         (candidate for candidate in candidates if candidate.usable),
         key=lambda candidate: candidate.capture_index,
@@ -1363,28 +1440,86 @@ def select_best_storage_capture(
             f"{details}\n"
             "no usable capture result"
         )
+
+    # 嶋崎改良 開始：1st/2nd/3rdを含む全候補を対象にする
+    # 1. Bookendに隣接することが確認できた候補だけ低優先にする。
+    #    Bookend隣接しか収納可能な候補がないときは従来通り採用可能。
+    #    画像端・把持書籍マージン端は通常候補として比較する。
+    statuses = [
+        (candidate, _storage_capture_bookend_status(candidate))
+        for candidate in usable
+    ]
+    preferred = [
+        candidate for candidate, status in statuses
+        if status != "bookend_adjacent"
+    ]
+    pool = preferred if preferred else usable
+    bookend_priority = bool(preferred and len(preferred) < len(usable))
+
+    for candidate, status in statuses:
+        print(
+            f"[STORAGE BOOKEND PRIORITY] capture={candidate.label}, "
+            f"status={status}, considered="
+            f"{any(candidate is item for item in pool)}"
+        )
+
     if len(usable) == 1:
         return usable[0], "only usable capture"
+    if len(pool) == 1:
+        return pool[0], "non-Bookend-adjacent space preferred"
 
-    first, second = usable[0], usable[1]
-    assert first.physical_bottleneck_mm is not None
-    assert second.physical_bottleneck_mm is not None
-    width_delta = (
-        second.physical_bottleneck_mm - first.physical_bottleneck_mm
+    def reason(text: str) -> str:
+        return (
+            f"non-Bookend-adjacent space preferred; {text}"
+            if bookend_priority else text
+        )
+
+    # 2. 全対象の最大物理ボトルネックを基準にする。
+    #    許容差以内の候補は幅が同等とみなす（従来の許容差を流用）。
+    #    ペアごとの逐次比較ではなく、最大値基準なので順序に依存しない。
+    widths = []
+    for candidate in pool:
+        width = finite_float(candidate.physical_bottleneck_mm)
+        if width is None:
+            raise RuntimeError(
+                f"usable capture has invalid physical bottleneck: {candidate.label}"
+            )
+        widths.append((candidate, width))
+
+    tolerance = finite_float(TWO_VIEW_BOTTLENECK_TIE_TOLERANCE_MM)
+    if tolerance is None or tolerance < 0.0:
+        raise RuntimeError("invalid bottleneck tie tolerance")
+    max_width = max(width for _, width in widths)
+    width_tied = [
+        candidate for candidate, width in widths
+        if max_width - width <= tolerance
+    ]
+    if len(width_tied) == 1:
+        return width_tied[0], reason("larger physical bottleneck")
+
+    # 3. 幅が同等なら収納スペースの高さが大きい候補を優先。
+    max_height = max(candidate.selected_space_height_px for candidate in width_tied)
+    height_tied = [
+        candidate for candidate in width_tied
+        if candidate.selected_space_height_px == max_height
+    ]
+    if len(height_tied) == 1:
+        return height_tied[0], reason("larger selected-space mask height")
+
+    # 4. 高さも同等なら、有効物理幅計測行数が多い候補を優先。
+    max_rows = max(candidate.valid_physical_row_count for candidate in height_tied)
+    rows_tied = [
+        candidate for candidate in height_tied
+        if candidate.valid_physical_row_count == max_rows
+    ]
+    if len(rows_tied) == 1:
+        return rows_tied[0], reason("more valid physical rows")
+
+    # 5. 全条件が同じなら従来通り撮影順の早い候補を選ぶ。
+    return min(rows_tied, key=lambda candidate: candidate.capture_index), reason(
+        "deterministic first-capture tie-break"
     )
-    if abs(width_delta) > TWO_VIEW_BOTTLENECK_TIE_TOLERANCE_MM:
-        if width_delta > 0.0:
-            return second, "larger physical bottleneck"
-        return first, "larger physical bottleneck"
-    if second.selected_space_height_px != first.selected_space_height_px:
-        if second.selected_space_height_px > first.selected_space_height_px:
-            return second, "larger selected-space mask height"
-        return first, "larger selected-space mask height"
-    if second.valid_physical_row_count != first.valid_physical_row_count:
-        if second.valid_physical_row_count > first.valid_physical_row_count:
-            return second, "more valid physical rows"
-        return first, "more valid physical rows"
-    return first, "deterministic first-capture tie-break"
+    # 嶋崎改良 終了
 
 
 def validate_storage_0911_depth_constants() -> None:

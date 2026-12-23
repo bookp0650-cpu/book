@@ -1303,6 +1303,7 @@ def restore_tilted_pre_insert_rpy(
                 f"Tilted pre-insert RPY restore failed: ret={restore_ret}"
             )
         wait_xarm_motion_done(xarm7)
+        time.sleep(0.5)  # 姿勢整定待ち
         assert_xarm_normal(xarm7)
         restored_pose = np.asarray(
             xarm7.get_tcp_pose(is_radian=True), dtype=np.float64,
@@ -1353,6 +1354,7 @@ def execute_storage_first_insert(
     spacer_insert_velocity: float, spacer_insert_acceleration: float,
     motion_records: list[dict[str, Any]], motion_log_path: Path,
     on_start: Any,
+    first_insert_y_restore_mm: float = 0.0,  # 嶋崎改良：1回目に前倒しするY復帰量
 ) -> np.ndarray:
     """Execute first +X insertion with the same XYZ/RPY guards and start gate."""
     start_insert_pose = np.asarray(
@@ -1374,6 +1376,15 @@ def execute_storage_first_insert(
     # LEFT-book tilt has already restored RPY before this MoveL.
     if classification == "triangular_left_tilted":
         insert_end_pose[1] += RIGHT_TILTED_INSERT_Y_MM
+    # 嶋崎改良 開始：実世界左側書籍の傾斜時のみY復帰の一部を1回目に前倒し
+    early_y_restore_mm = float(first_insert_y_restore_mm)
+    if not np.isfinite(early_y_restore_mm):
+        raise RuntimeError("nonfinite first insertion Y restoration")
+    if spacer_required and classification == "triangular_right_tilted":
+        insert_end_pose[1] += early_y_restore_mm
+    elif early_y_restore_mm != 0.0:
+        raise RuntimeError("first insertion Y restoration is not valid for this classification")
+    # 嶋崎改良 終了
     # LEFT-book tilt: hold restored Roll/Pitch/Yaw during +X.
     # RIGHT-book tilt: restore Yaw only (Pitch was not modified).
 
@@ -1400,8 +1411,8 @@ def execute_storage_first_insert(
     print("start pose =", start_insert_pose.tolist())
     print("target pose =", insert_end_pose.tolist())
     print("robot +X distance [mm] =", float(INSERT_WITH_SPACER_MM))
-    print("robot +Y distance [mm] =",
-          RIGHT_TILTED_INSERT_Y_MM if classification == "triangular_left_tilted" else 0.0)
+    # 嶋崎改良：実際に指令するY移動量を表示
+    print("robot +Y distance [mm] =", float(insert_end_pose[1] - start_insert_pose[1]))
     roll_info = ("held (no Roll change)" if classification == "triangular_left_tilted"
                  else "base-abs(alpha)/2")
     print(f"First insertion: Pitch held; Roll={roll_info}; Yaw restored")
@@ -1477,7 +1488,7 @@ def execute_storage_final_push_with_z_lowering(
     ).reshape(6)
     target_pose = start_pose.copy()
     target_pose[0] += float(FINAL_BOOK_PUSH_MM)
-    # 実世界左側の本が傾斜している場合だけ、1回目挿入前のY移動を相殺する。
+    # 嶋崎改良：呼び出し側から受け取る未復帰分だけを最後に相殺する。
     # triangular_right_tilted = physical LEFT book tilted.
     y_restore_mm = (
         -float(tilted_pre_insert_y_mm)

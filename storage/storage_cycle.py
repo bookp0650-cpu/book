@@ -196,6 +196,12 @@ from storage.config import (
 )
 
 
+# 嶋崎改良 開始：実世界左側書籍が傾斜する場合のY復帰配分
+# 0.0: 従来どおり最後に全復帰、0.5: 1回目と最後で半分ずつ。
+LEFT_TILTED_FIRST_Y_RESTORE_RATIO = 0.5
+# 嶋崎改良 終了
+
+
 class FrozenTcpArm:
     """Use the saved capture-time TCP for camera-to-robot conversion."""
 
@@ -1634,6 +1640,27 @@ def run_one_storage_cycle(
             if abs(restored_roll_offset_deg - restore_roll_offset_deg) > 1e-6:
                 raise RuntimeError("parallel Roll offset and Yaw restore offset disagree")
 
+        # 嶋崎改良 開始：Y復帰量を1回目挿入と最後の押し込みに配分
+        # 傾斜方向の判定、元の復帰量の符号、その他の移動量は維持する。
+        first_insert_y_restore_mm = 0.0
+        remaining_tilted_pre_insert_y_mm = float(tilted_pre_insert_y_mm)
+        if spacer_required and decision.classification == "triangular_right_tilted":
+            ratio = float(LEFT_TILTED_FIRST_Y_RESTORE_RATIO)
+            if not (np.isfinite(ratio) and 0.0 <= ratio <= 1.0):
+                raise ValueError(f"Invalid first insertion Y restore ratio: {ratio}")
+            if not np.isfinite(remaining_tilted_pre_insert_y_mm):
+                raise RuntimeError("nonfinite tilted pre-insert Y offset")
+            first_insert_y_restore_mm = -remaining_tilted_pre_insert_y_mm * ratio
+            remaining_tilted_pre_insert_y_mm += first_insert_y_restore_mm
+            print(
+                "[Y RESTORE SPLIT] "
+                f"ratio={ratio:.2f}, "
+                f"first={first_insert_y_restore_mm:+.3f} mm, "
+                f"final={-remaining_tilted_pre_insert_y_mm:+.3f} mm, "
+                f"total={-float(tilted_pre_insert_y_mm):+.3f} mm"
+            )
+        # 嶋崎改良 終了
+
         # Start SP_ROT reverse 1 second after the xArm insertion command starts.
         insertion_command_started = threading.Event()
         insertion_reverse_cancel = threading.Event()
@@ -1672,6 +1699,7 @@ def run_one_storage_cycle(
                     motion_records=motion_records,
                     motion_log_path=motion_log_path,
                     on_start=insertion_command_started.set,
+                    first_insert_y_restore_mm=first_insert_y_restore_mm,  # 嶋崎改良
                 )
             else:
                 if spacer_required:
@@ -1779,7 +1807,7 @@ def run_one_storage_cycle(
                     spacer_required=spacer_required,
                     pre_insert_original_pose=pre_insert_original_pose,
                     motion_records=motion_records, motion_log_path=motion_log_path,
-                    tilted_pre_insert_y_mm=tilted_pre_insert_y_mm,
+                    tilted_pre_insert_y_mm=remaining_tilted_pre_insert_y_mm,  # 嶋崎改良：未復帰分
                 )
             except BaseException as exc:
                 final_push_error = exc
@@ -1825,7 +1853,7 @@ def run_one_storage_cycle(
                     spacer_required=spacer_required,
                     pre_insert_original_pose=pre_insert_original_pose,
                     motion_records=motion_records, motion_log_path=motion_log_path,
-                    tilted_pre_insert_y_mm=tilted_pre_insert_y_mm,
+                    tilted_pre_insert_y_mm=remaining_tilted_pre_insert_y_mm,  # 嶋崎改良：未復帰分
                 )
 
         # SDK ret=0 is NOT enough: prior C31 runs reported very short X
@@ -1836,7 +1864,8 @@ def run_one_storage_cycle(
             intended_final_xyz = np.asarray(tilted_lower_pose[:3], dtype=float).copy()
         intended_final_xyz[0] += float(FINAL_BOOK_PUSH_MM)
         if spacer_required and decision.classification == "triangular_right_tilted":
-            intended_final_xyz[1] -= float(tilted_pre_insert_y_mm)
+            # 嶋崎改良：最後の押し込みで指令した未復帰分のみを検証
+            intended_final_xyz[1] -= float(remaining_tilted_pre_insert_y_mm)
         intended_final_xyz[2] -= float(STORAGE_RELEASE_LOWER_Z_MM)
         final_xyz_error = intended_final_xyz - final_tcp_pose[:3]
         final_state = xarm7.get_state()

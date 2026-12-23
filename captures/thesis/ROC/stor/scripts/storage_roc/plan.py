@@ -17,7 +17,7 @@ from typing import Any, Iterable
 
 PROJECT_ROOT = Path(__file__).resolve().parents[6]
 STOR_ROOT = PROJECT_ROOT / "captures" / "thesis" / "ROC" / "stor"
-RESULTS_ROOT = STOR_ROOT / "results" / "paired_1011"
+RESULTS_ROOT = STOR_ROOT / "results" / "paired_1011_formal"
 PLAN_PATH = RESULTS_ROOT / "experiment_plan.csv"
 MANIFEST_PATH = RESULTS_ROOT / "manifest.json"
 MASTER_PATH = PROJECT_ROOT / "master_json" / "master_20260216.json"

@@ -230,7 +230,8 @@ def detect_held_book_method_e(
         for value in _value(
             config,
             "reference_region_xyxy",
-            (682, 556, 691, 597),
+            #(682, 556, 691, 597),
+            (682, 300, 691, 500),
         )
     )
     if len(reference_region) != 4:
@@ -241,10 +242,7 @@ def detect_held_book_method_e(
             "reference held-book region is outside its reference resolution: "
             f"region={reference_region}, resolution={reference_width}x{reference_height}"
         )
-    margin_px = float(_value(config, "reference_margin_px", 5.0))
-    if margin_px < 0:
-        raise ValueError(f"reference_margin_px must be nonnegative: {margin_px}")
-
+    margin_px = 0.0
     transformed_region = [
         int(math.floor(x0 * image_width / reference_width)),
         int(math.floor(y0 * image_height / reference_height)),
@@ -318,265 +316,294 @@ def detect_held_book_method_e(
             "status": "disabled",
             "reason": "held_book_detection_disabled",
         }
+
     if not candidate_indices:
         return records, base_summary
-    if depth_u16 is None or intr is None or depth_scale is None:
-        return records, {
-            **base_summary,
-            "status": "undetermined",
-            "reason": "aligned_depth_or_intrinsics_unavailable",
-        }
 
-    depth = np.asarray(depth_u16)
-    if depth.ndim != 2 or depth.shape != (image_height, image_width):
-        return records, {
-            **base_summary,
-            "status": "undetermined",
-            "reason": (
-                "depth_mask_shape_mismatch:"
-                f"depth={depth.shape},masks={(image_height, image_width)}"
-            ),
-        }
-    if depth.dtype != np.uint16:
-        return records, {
-            **base_summary,
-            "status": "undetermined",
-            "reason": f"depth_dtype_not_uint16:{depth.dtype}",
-        }
-    scale = float(depth_scale)
-    if not math.isfinite(scale) or scale <= 0:
-        return records, {
-            **base_summary,
-            "status": "undetermined",
-            "reason": f"invalid_depth_scale:{depth_scale!r}",
-        }
-    try:
-        fx = _intrinsic_value(intr, "fx")
-        fy = _intrinsic_value(intr, "fy")
-        ppx = _intrinsic_value(intr, "ppx")
-        ppy = _intrinsic_value(intr, "ppy")
-    except (KeyError, AttributeError, TypeError, ValueError) as exc:
-        return records, {
-            **base_summary,
-            "status": "undetermined",
-            "reason": f"invalid_camera_intrinsics:{exc}",
-        }
-    if fx <= 0 or fy <= 0:
-        return records, {
-            **base_summary,
-            "status": "undetermined",
-            "reason": f"nonpositive_focal_length:fx={fx},fy={fy}",
-        }
+    for index in candidate_indices:
+        records[index]["is_held_book"] = True
+        records[index]["reason"] = "reference_region_overlap"
 
-    depth_m = depth.astype(np.float64) * scale
-    valid_min_m = float(_value(config, "valid_depth_min_m", 0.1))
-    valid_max_m = float(_value(config, "valid_depth_max_m", 1.5))
-    valid_global = (
-        (depth > 0)
-        & (depth < 65535)
-        & (depth_m >= valid_min_m)
-        & (depth_m <= valid_max_m)
+    # 従来の単一インデックスとの互換性を維持
+    selected = max(
+        candidate_indices,
+        key=lambda index: (float(score_values[index]), -index),
     )
-    inner_margin_px = float(_value(config, "inner_mask_margin_px", 3.0))
-    minimum_valid_pixels = int(_value(config, "minimum_valid_depth_pixels", 100))
-    maximum_points = int(_value(config, "maximum_points_per_mask", 60))
-    clouds: list[np.ndarray] = []
-    for mask, record in zip(binary_masks, records):
-        full_valid = mask & valid_global
-        inner = _inner_mask(mask, inner_margin_px)
-        inner_valid = inner & valid_global
-        use_inner = int(inner_valid.sum()) >= minimum_valid_pixels
-        source = inner_valid if use_inner else full_valid
-        cloud = _sample_points_xyz(
-            source,
-            depth_m,
-            fx=fx,
-            fy=fy,
-            ppx=ppx,
-            ppy=ppy,
-            maximum=maximum_points,
-        )
-        clouds.append(cloud)
-        record.update(
-            {
-                "full_valid_depth_pixel_count": int(full_valid.sum()),
-                "inner_valid_depth_pixel_count": int(inner_valid.sum()),
-                "depth_point_source": "inner_mask" if use_inner else "full_mask",
-                "sampled_depth_point_count": int(len(cloud)),
-            }
-        )
-
-    missing_candidate_depth = [
-        index for index in candidate_indices if len(clouds[index]) == 0
-    ]
-    if missing_candidate_depth:
-        return records, {
-            **base_summary,
-            "status": "undetermined",
-            "reason": (
-                "candidate_depth_unavailable:"
-                + ",".join(str(index) for index in missing_candidate_depth)
-            ),
-        }
-
-    excluded = set(candidate_indices)
-    reference_indices = [
-        index
-        for index, cloud in enumerate(clouds)
-        if index not in excluded and len(cloud)
-    ]
-    minimum_background_masks = int(_value(config, "minimum_background_masks", 2))
-    if len(reference_indices) < minimum_background_masks:
-        return records, {
-            **base_summary,
-            "status": "undetermined",
-            "reason": (
-                "insufficient_background_masks:"
-                f"{len(reference_indices)}<{minimum_background_masks}"
-            ),
-            "reference_instance_indices": reference_indices,
-            "reference_mask_count": len(reference_indices),
-            "reference_point_count": int(
-                sum(len(clouds[index]) for index in reference_indices)
-            ),
-        }
-    reference_points = np.concatenate(
-        [clouds[index] for index in reference_indices], axis=0
-    )
-    try:
-        fit = _fit_robust_plane(
-            reference_points,
-            minimum_points=int(_value(config, "plane_minimum_points", 30)),
-            maximum_iterations=int(_value(config, "plane_maximum_iterations", 4)),
-            minimum_cutoff_m=float(
-                _value(config, "plane_minimum_cutoff_m", 0.004)
-            ),
-            rejection_mad_multiplier=float(
-                _value(config, "plane_rejection_mad_multiplier", 3.0)
-            ),
-        )
-    except (FloatingPointError, ValueError, np.linalg.LinAlgError) as exc:
-        return records, {
-            **base_summary,
-            "status": "undetermined",
-            "reason": f"robust_identity_plane_fit_error:{type(exc).__name__}:{exc}",
-            "reference_instance_indices": reference_indices,
-            "reference_mask_count": len(reference_indices),
-            "reference_point_count": int(len(reference_points)),
-        }
-    if fit is None:
-        return records, {
-            **base_summary,
-            "status": "undetermined",
-            "reason": "robust_identity_plane_fit_failed",
-            "reference_instance_indices": reference_indices,
-            "reference_mask_count": len(reference_indices),
-            "reference_point_count": int(len(reference_points)),
-        }
-
-    residuals_mm = {
-        index: 1000.0
-        * float(np.median(np.abs((cloud - fit.center) @ fit.normal)))
-        for index, cloud in enumerate(clouds)
-        if len(cloud)
-    }
-    background_residuals = np.asarray(
-        [residuals_mm[index] for index in reference_indices],
-        dtype=np.float64,
-    )
-    background_median = float(np.median(background_residuals))
-    background_mad = float(
-        np.median(np.abs(background_residuals - background_median))
-    )
-    mad_floor_mm = float(_value(config, "mad_floor_mm", 0.0))
-    mad_k = float(_value(config, "mad_k", 0.5))
-    robust_scale = max(1.4826 * background_mad, mad_floor_mm)
-    threshold = background_median + mad_k * robust_scale
-    passing = [
-        index
-        for index in candidate_indices
-        if math.isfinite(residuals_mm.get(index, math.nan))
-        and residuals_mm[index] > threshold
-    ]
-    selected = (
-        max(
-            passing,
-            key=lambda index: (
-                (residuals_mm[index] - background_median)
-                / max(robust_scale, 1.0e-12),
-                spatial_scores.get(index, 0.0),
-                float(score_values[index]),
-                -index,
-            ),
-        )
-        if passing
-        else None
-    )
-    for index, record in enumerate(records):
-        if index in residuals_mm:
-            record["identity_plane_absolute_residual_mm"] = float(
-                residuals_mm[index]
-            )
-        if index in candidate_indices:
-            residual = residuals_mm.get(index, math.nan)
-            robust_score = (
-                (residual - background_median) / max(robust_scale, 1.0e-12)
-                if math.isfinite(residual)
-                else None
-            )
-            record.update(
-                {
-                    "background_residual_median_mm": background_median,
-                    "background_residual_mad_mm": background_mad,
-                    "effective_robust_scale_mm": robust_scale,
-                    "mad_k": mad_k,
-                    "mad_floor_mm": mad_floor_mm,
-                    "mad_threshold_mm": threshold,
-                    "robust_score": robust_score,
-                    "passes_mad_outlier_rule": index in passing,
-                    "is_held_book": index == selected,
-                    "reason": (
-                        "method_e_candidate_selected"
-                        if index == selected
-                        else "method_e_candidate_below_mad_threshold"
-                        if index not in passing
-                        else "method_e_passing_candidate_not_selected"
-                    ),
-                }
-            )
 
     summary = {
         **base_summary,
-        "status": "detected" if selected is not None else "not_present",
-        "reason": (
-            "method_e_outlier_selected"
-            if selected is not None
-            else "spatial_candidates_below_mad_outlier_threshold"
-        ),
+        "status": "detected",
+        "reason": "reference_region_overlap",
         "selected_instance_index": selected,
-        "passing_instance_indices": passing,
-        "reference_instance_indices": reference_indices,
-        "reference_mask_count": len(reference_indices),
-        "reference_point_count": int(len(reference_points)),
-        "identity_plane_center_m": [float(value) for value in fit.center],
-        "identity_plane_normal": [float(value) for value in fit.normal],
-        "identity_plane_input_point_count": fit.input_count,
-        "identity_plane_inlier_point_count": fit.inlier_count,
-        "identity_plane_inlier_rate": fit.inlier_count / fit.input_count,
-        "identity_plane_iterations": fit.iterations,
-        "identity_plane_last_cutoff_mm": 1000.0 * fit.last_cutoff_m,
-        "background_residuals_mm": [
-            float(value) for value in background_residuals
-        ],
-        "background_residual_median_mm": background_median,
-        "background_residual_mad_mm": background_mad,
-        "effective_robust_scale_mm": robust_scale,
-        "mad_k": mad_k,
-        "mad_floor_mm": mad_floor_mm,
-        "mad_threshold_mm": threshold,
-        "mad_zero_handling": (
-            "scale=max(1.4826*MAD,floor); ranking denominator=max(scale,1e-12)"
-        ),
-        "fixed_upper_plane_distance_used": False,
+        "selected_instance_indices": candidate_indices,
+        "passing_instance_indices": candidate_indices,
+        "identity_plane_role": "not_used",
     }
+
     return records, summary
+
+
+
+
+    # if not candidate_indices:
+    #     return records, base_summary
+    # if depth_u16 is None or intr is None or depth_scale is None:
+    #     return records, {
+    #         **base_summary,
+    #         "status": "undetermined",
+    #         "reason": "aligned_depth_or_intrinsics_unavailable",
+    #     }
+
+    # depth = np.asarray(depth_u16)
+    # if depth.ndim != 2 or depth.shape != (image_height, image_width):
+    #     return records, {
+    #         **base_summary,
+    #         "status": "undetermined",
+    #         "reason": (
+    #             "depth_mask_shape_mismatch:"
+    #             f"depth={depth.shape},masks={(image_height, image_width)}"
+    #         ),
+    #     }
+    # if depth.dtype != np.uint16:
+    #     return records, {
+    #         **base_summary,
+    #         "status": "undetermined",
+    #         "reason": f"depth_dtype_not_uint16:{depth.dtype}",
+    #     }
+    # scale = float(depth_scale)
+    # if not math.isfinite(scale) or scale <= 0:
+    #     return records, {
+    #         **base_summary,
+    #         "status": "undetermined",
+    #         "reason": f"invalid_depth_scale:{depth_scale!r}",
+    #     }
+    # try:
+    #     fx = _intrinsic_value(intr, "fx")
+    #     fy = _intrinsic_value(intr, "fy")
+    #     ppx = _intrinsic_value(intr, "ppx")
+    #     ppy = _intrinsic_value(intr, "ppy")
+    # except (KeyError, AttributeError, TypeError, ValueError) as exc:
+    #     return records, {
+    #         **base_summary,
+    #         "status": "undetermined",
+    #         "reason": f"invalid_camera_intrinsics:{exc}",
+    #     }
+    # if fx <= 0 or fy <= 0:
+    #     return records, {
+    #         **base_summary,
+    #         "status": "undetermined",
+    #         "reason": f"nonpositive_focal_length:fx={fx},fy={fy}",
+    #     }
+
+    # depth_m = depth.astype(np.float64) * scale
+    # valid_min_m = float(_value(config, "valid_depth_min_m", 0.1))
+    # valid_max_m = float(_value(config, "valid_depth_max_m", 1.5))
+    # valid_global = (
+    #     (depth > 0)
+    #     & (depth < 65535)
+    #     & (depth_m >= valid_min_m)
+    #     & (depth_m <= valid_max_m)
+    # )
+    # inner_margin_px = float(_value(config, "inner_mask_margin_px", 3.0))
+    # minimum_valid_pixels = int(_value(config, "minimum_valid_depth_pixels", 100))
+    # maximum_points = int(_value(config, "maximum_points_per_mask", 60))
+    # clouds: list[np.ndarray] = []
+    # for mask, record in zip(binary_masks, records):
+    #     full_valid = mask & valid_global
+    #     inner = _inner_mask(mask, inner_margin_px)
+    #     inner_valid = inner & valid_global
+    #     use_inner = int(inner_valid.sum()) >= minimum_valid_pixels
+    #     source = inner_valid if use_inner else full_valid
+    #     cloud = _sample_points_xyz(
+    #         source,
+    #         depth_m,
+    #         fx=fx,
+    #         fy=fy,
+    #         ppx=ppx,
+    #         ppy=ppy,
+    #         maximum=maximum_points,
+    #     )
+    #     clouds.append(cloud)
+    #     record.update(
+    #         {
+    #             "full_valid_depth_pixel_count": int(full_valid.sum()),
+    #             "inner_valid_depth_pixel_count": int(inner_valid.sum()),
+    #             "depth_point_source": "inner_mask" if use_inner else "full_mask",
+    #             "sampled_depth_point_count": int(len(cloud)),
+    #         }
+    #     )
+
+    # missing_candidate_depth = [
+    #     index for index in candidate_indices if len(clouds[index]) == 0
+    # ]
+    # if missing_candidate_depth:
+    #     return records, {
+    #         **base_summary,
+    #         "status": "undetermined",
+    #         "reason": (
+    #             "candidate_depth_unavailable:"
+    #             + ",".join(str(index) for index in missing_candidate_depth)
+    #         ),
+    #     }
+
+    # excluded = set(candidate_indices)
+    # reference_indices = [
+    #     index
+    #     for index, cloud in enumerate(clouds)
+    #     if index not in excluded and len(cloud)
+    # ]
+    # minimum_background_masks = int(_value(config, "minimum_background_masks", 2))
+    # if len(reference_indices) < minimum_background_masks:
+    #     return records, {
+    #         **base_summary,
+    #         "status": "undetermined",
+    #         "reason": (
+    #             "insufficient_background_masks:"
+    #             f"{len(reference_indices)}<{minimum_background_masks}"
+    #         ),
+    #         "reference_instance_indices": reference_indices,
+    #         "reference_mask_count": len(reference_indices),
+    #         "reference_point_count": int(
+    #             sum(len(clouds[index]) for index in reference_indices)
+    #         ),
+    #     }
+    # reference_points = np.concatenate(
+    #     [clouds[index] for index in reference_indices], axis=0
+    # )
+    # try:
+    #     fit = _fit_robust_plane(
+    #         reference_points,
+    #         minimum_points=int(_value(config, "plane_minimum_points", 30)),
+    #         maximum_iterations=int(_value(config, "plane_maximum_iterations", 4)),
+    #         minimum_cutoff_m=float(
+    #             _value(config, "plane_minimum_cutoff_m", 0.004)
+    #         ),
+    #         rejection_mad_multiplier=float(
+    #             _value(config, "plane_rejection_mad_multiplier", 3.0)
+    #         ),
+    #     )
+    # except (FloatingPointError, ValueError, np.linalg.LinAlgError) as exc:
+    #     return records, {
+    #         **base_summary,
+    #         "status": "undetermined",
+    #         "reason": f"robust_identity_plane_fit_error:{type(exc).__name__}:{exc}",
+    #         "reference_instance_indices": reference_indices,
+    #         "reference_mask_count": len(reference_indices),
+    #         "reference_point_count": int(len(reference_points)),
+    #     }
+    # if fit is None:
+    #     return records, {
+    #         **base_summary,
+    #         "status": "undetermined",
+    #         "reason": "robust_identity_plane_fit_failed",
+    #         "reference_instance_indices": reference_indices,
+    #         "reference_mask_count": len(reference_indices),
+    #         "reference_point_count": int(len(reference_points)),
+    #     }
+
+    # residuals_mm = {
+    #     index: 1000.0
+    #     * float(np.median(np.abs((cloud - fit.center) @ fit.normal)))
+    #     for index, cloud in enumerate(clouds)
+    #     if len(cloud)
+    # }
+    # background_residuals = np.asarray(
+    #     [residuals_mm[index] for index in reference_indices],
+    #     dtype=np.float64,
+    # )
+    # background_median = float(np.median(background_residuals))
+    # background_mad = float(
+    #     np.median(np.abs(background_residuals - background_median))
+    # )
+    # mad_floor_mm = float(_value(config, "mad_floor_mm", 0.0))
+    # mad_k = float(_value(config, "mad_k", 0.5))
+    # robust_scale = max(1.4826 * background_mad, mad_floor_mm)
+    # threshold = background_median + mad_k * robust_scale
+    # passing = [
+    #     index
+    #     for index in candidate_indices
+    #     if math.isfinite(residuals_mm.get(index, math.nan))
+    #     and residuals_mm[index] > threshold
+    # ]
+    # selected = (
+    #     max(
+    #         passing,
+    #         key=lambda index: (
+    #             (residuals_mm[index] - background_median)
+    #             / max(robust_scale, 1.0e-12),
+    #             spatial_scores.get(index, 0.0),
+    #             float(score_values[index]),
+    #             -index,
+    #         ),
+    #     )
+    #     if passing
+    #     else None
+    # )
+    # for index, record in enumerate(records):
+    #     if index in residuals_mm:
+    #         record["identity_plane_absolute_residual_mm"] = float(
+    #             residuals_mm[index]
+    #         )
+    #     if index in candidate_indices:
+    #         residual = residuals_mm.get(index, math.nan)
+    #         robust_score = (
+    #             (residual - background_median) / max(robust_scale, 1.0e-12)
+    #             if math.isfinite(residual)
+    #             else None
+    #         )
+    #         record.update(
+    #             {
+    #                 "background_residual_median_mm": background_median,
+    #                 "background_residual_mad_mm": background_mad,
+    #                 "effective_robust_scale_mm": robust_scale,
+    #                 "mad_k": mad_k,
+    #                 "mad_floor_mm": mad_floor_mm,
+    #                 "mad_threshold_mm": threshold,
+    #                 "robust_score": robust_score,
+    #                 "passes_mad_outlier_rule": index in passing,
+    #                 "is_held_book": index == selected,
+    #                 "reason": (
+    #                     "method_e_candidate_selected"
+    #                     if index == selected
+    #                     else "method_e_candidate_below_mad_threshold"
+    #                     if index not in passing
+    #                     else "method_e_passing_candidate_not_selected"
+    #                 ),
+    #             }
+    #         )
+
+    # summary = {
+    #     **base_summary,
+    #     "status": "detected" if selected is not None else "not_present",
+    #     "reason": (
+    #         "method_e_outlier_selected"
+    #         if selected is not None
+    #         else "spatial_candidates_below_mad_outlier_threshold"
+    #     ),
+    #     "selected_instance_index": selected,
+    #     "passing_instance_indices": passing,
+    #     "reference_instance_indices": reference_indices,
+    #     "reference_mask_count": len(reference_indices),
+    #     "reference_point_count": int(len(reference_points)),
+    #     "identity_plane_center_m": [float(value) for value in fit.center],
+    #     "identity_plane_normal": [float(value) for value in fit.normal],
+    #     "identity_plane_input_point_count": fit.input_count,
+    #     "identity_plane_inlier_point_count": fit.inlier_count,
+    #     "identity_plane_inlier_rate": fit.inlier_count / fit.input_count,
+    #     "identity_plane_iterations": fit.iterations,
+    #     "identity_plane_last_cutoff_mm": 1000.0 * fit.last_cutoff_m,
+    #     "background_residuals_mm": [
+    #         float(value) for value in background_residuals
+    #     ],
+    #     "background_residual_median_mm": background_median,
+    #     "background_residual_mad_mm": background_mad,
+    #     "effective_robust_scale_mm": robust_scale,
+    #     "mad_k": mad_k,
+    #     "mad_floor_mm": mad_floor_mm,
+    #     "mad_threshold_mm": threshold,
+    #     "mad_zero_handling": (
+    #         "scale=max(1.4826*MAD,floor); ranking denominator=max(scale,1e-12)"
+    #     ),
+    #     "fixed_upper_plane_distance_used": False,
+    # }
+    # return records, summary

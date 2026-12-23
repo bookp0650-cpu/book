@@ -88,6 +88,7 @@ class DynamixelWorkerClient:
         # unknown after IPC errors. Never discard/restart this worker automatically.
         self._sp_lin_start_attempted = False
         self._shutdown_acknowledged = False
+        self._roc_safety_path: str | None = None
         self._proc: subprocess.Popen[str] | None = None
 
         self._command_lock = (
@@ -299,6 +300,8 @@ class DynamixelWorkerClient:
         SP_LIN background start attempt in this client session.
         """
         with self._command_lock:
+            if self._roc_safety_path is not None:
+                raise DynamixelWorkerError("ROC session cannot restart its worker")
             if self._sp_lin_start_attempted:
                 raise DynamixelWorkerError(
                     "Restart blocked: SP_LIN background start was attempted. "
@@ -578,6 +581,48 @@ class DynamixelWorkerClient:
                 )
                 raise
 
+    def enable_roc_safety(self) -> None:
+        """Enable the dedicated stop/read channel before any ROC movement."""
+        import tempfile
+        if self._roc_safety_path is not None:
+            raise DynamixelWorkerError("ROC safety already enabled")
+        path = str(Path(tempfile.mkdtemp(prefix="dxl-roc-")) / "control.sock")
+        self._roc_safety_path = path
+        result = self._call_with_restart(
+            {"cmd": "enable_roc_safety", "socket_path": path}, timeout_sec=3.0)
+        if not isinstance(result, dict) or result.get("enabled") is not True:
+            raise DynamixelWorkerError("ROC safety channel not acknowledged")
+
+    def roc_snapshot(self) -> dict[str, Any]:
+        from .roc_worker_safety import request_safety
+        if self._roc_safety_path is None:
+            raise DynamixelWorkerError("ROC safety is not enabled")
+        return request_safety(self._roc_safety_path, "snapshot")
+
+    def roc_stop(self) -> bool:
+        from .roc_worker_safety import request_safety
+        if self._roc_safety_path is None:
+            raise DynamixelWorkerError("ROC safety is not enabled")
+        return request_safety(self._roc_safety_path, "stop").get("acknowledged") is True
+
+    def roc_test_axis_move(self, *, axis: str, target_position: int,
+                           expected_start_position: int, start_tolerance_ticks: int,
+                           max_displacement_ticks: int, profile_velocity: int,
+                           profile_acceleration: int, max_duration_sec: float) -> dict[str, Any]:
+        """One operator-planned synchronous move; never replay after IPC failure."""
+        if self._roc_safety_path is None:
+            raise DynamixelWorkerError("ROC safety is not enabled")
+        return self._call_with_restart({
+            "cmd": "roc_test_axis_move", "axis": axis,
+            "target_position": target_position,
+            "expected_start_position": expected_start_position,
+            "start_tolerance_ticks": start_tolerance_ticks,
+            "max_displacement_ticks": max_displacement_ticks,
+            "profile_velocity": profile_velocity,
+            "profile_acceleration": profile_acceleration,
+            "max_duration_sec": max_duration_sec,
+        }, timeout_sec=max_duration_sec + 5.0)
+
     # =====================================================
     # public API
     # =====================================================
@@ -704,7 +749,7 @@ class DynamixelWorkerClient:
                 "asynchronous": bool(asynchronous),
             },
             timeout_sec=(
-                8.0 if asynchronous else 20.0
+                8.0 if asynchronous else 35.0
             ),
         )
 
@@ -721,7 +766,7 @@ class DynamixelWorkerClient:
                 "asynchronous": bool(asynchronous),
             },
             timeout_sec=(
-                8.0 if asynchronous else 20.0
+                8.0 if asynchronous else 35.0
             ),
         )
 
@@ -738,7 +783,7 @@ class DynamixelWorkerClient:
                 "asynchronous": bool(asynchronous),
             },
             timeout_sec=(
-                8.0 if asynchronous else 20.0
+                8.0 if asynchronous else 35.0
             ),
         )
 

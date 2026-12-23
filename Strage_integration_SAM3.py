@@ -34,7 +34,6 @@ REPROJECTION_X_AXIS_MIN_ALIGNMENT = 0.90
 REPROJECTION_MOVE_VELOCITY_MM_S = 20.0
 REPROJECTION_MOVE_ACCELERATION_MM_S2 = 30.0
 
-
 import rclpy
 import yaml
 from rclpy.executors import SingleThreadedExecutor
@@ -70,7 +69,6 @@ from detection.pro_handbook.sam_py_demo.ocr_worker_client import (
     shutdown_ocr_worker,
 )
 
-
 # ============================================================
 # PATH / CONFIG
 # ============================================================
@@ -93,19 +91,18 @@ BARCODE_CAPTURE_YAML = Path(
 )
 
 BARCODE_RIGHT_TO_CAPTURE_YAML = (
-    CONFIG_DIR / "rightside_to_capture.yaml"
+        CONFIG_DIR / "rightside_to_capture.yaml"
 )
-
 
 # ユーザー指定のコンテナ撮影姿勢 p7
 CONTAINER_CAPTURE_P7_DEG = [
-   -71.1,
-   -46.7,
-   186.4,
-   63.1,
-   -152.9,
-   77.1,
-   151.7
+    -71.1,
+    -46.7,
+    186.4,
+    63.1,
+    -152.9,
+    77.1,
+    151.7
 ]
 
 P7_MOVEJ_VELOCITY = 1.0
@@ -122,8 +119,16 @@ START_BOOK_INDEX = 0
 CONTAINER_PICK_SIDE = "right"
 MAX_STORAGE_INSERT_RETRIES = 3
 
+# 再認識時は挿入前への退避位置からZ+150 mm、Y+80 mmを同時に直線移動。
+# Xおよび姿勢角は維持する。Y移動は通常リトライ時のみ。
+CONTAINER_RETRY_UP_MM = 150.0
+CONTAINER_RETRY_Y_MM = 80.0
+# 退避速度・加速度
+CONTAINER_RETRY_UP_VELOCITY = 100.0
+CONTAINER_RETRY_UP_ACCELERATION = 100.0
+
 # 書架空きスペース認識
-SECOND_CAPTURE_DY_MM = -140.0
+SECOND_CAPTURE_DY_MM = -170.0
 STORAGE_SPACE_MOVE_VELOCITY = 40.0
 STORAGE_SPACE_MOVE_ACCELERATION = 40.0
 
@@ -419,12 +424,12 @@ def play_motion_yaml_safely(node, monitor, yaml_path):
             )
 
         elif move_type in (
-            "movel_relative",
-            "movel-relative",
-            "move_l_relative",
-            "linear_relative",
-            "relative",
-            "lr",
+                "movel_relative",
+                "movel-relative",
+                "move_l_relative",
+                "linear_relative",
+                "relative",
+                "lr",
         ):
             pose = wp.get("pose", wp.get("delta"))
             if pose is None or len(pose) != 6:
@@ -555,12 +560,13 @@ def safe_hand_grasp(hand_worker):
         )
         raise
 
+
 def return_to_capture_with_hand_close(
-    node,
-    monitor,
-    hand_worker,
-    capture_pose,
-    label,
+        node,
+        monitor,
+        hand_worker,
+        capture_pose,
+        label,
 ):
     """
     撮影姿勢へ戻るのと同時にハンドをCLOSEする。
@@ -599,6 +605,86 @@ def return_to_capture_with_hand_close(
         raise hand_errors[0]
 
     print("[RETRY] capture pose reached + hand CLOSED")
+
+
+def raise_for_container_retry(node, monitor, capture_pose, label, *, move_y=True):
+    """挿入前への退避完了後、通常リトライ時は+Z/+Yへ同時に直線移動する。"""
+    if _lift_estop_sent or not rclpy.ok():
+        raise RuntimeError("Container retry retreat cancelled")
+
+    assert_xarm_normal(node, f"before {label}")
+    current = np.asarray(
+        arm.get_tcp_pose(is_radian=True), dtype=float
+    ).reshape(6)
+    capture_z = float(capture_pose[2])
+    if not np.all(np.isfinite(current)) or not math.isfinite(capture_z):
+        raise RuntimeError("Invalid container retry retreat pose")
+
+    up_mm = float(CONTAINER_RETRY_UP_MM)
+    y_mm = float(CONTAINER_RETRY_Y_MM) if move_y else 0.0
+    if not math.isfinite(up_mm) or up_mm <= 0:
+        raise RuntimeError("Invalid container retry upward distance")
+    if not math.isfinite(y_mm):
+        raise RuntimeError("Invalid container retry Y distance")
+
+    # 挿入前への退避位置からY/Zを同時に指定する。Xと姿勢角は維持。
+    final_target = current.copy()
+    final_target[1] += y_mm
+    final_target[2] += up_mm
+
+    # 従来の撮影高さを超えない既存の制限は維持する。
+    if final_target[2] > capture_z:
+        raise RuntimeError(
+            f"Retry Z target {final_target[2]:.2f} mm exceeds initial capture "
+            f"Z {capture_z:.2f} mm; upward retreat cancelled"
+        )
+
+    def move_and_verify(target, step):
+        step_label = f"{label}_{step}"
+        if _lift_estop_sent or not rclpy.ok():
+            raise RuntimeError(f"Container retry {step} retreat cancelled")
+        assert_xarm_normal(node, f"before {step_label}")
+        ret = safe_motion(
+            lambda: arm._moveL(
+                target.tolist(),
+                velocity=CONTAINER_RETRY_UP_VELOCITY,
+                acceleration=CONTAINER_RETRY_UP_ACCELERATION,
+                asynchronous=False,
+            ),
+            monitor,
+            step_label,
+        )
+        if ret is not None and _ret_code(ret) != 0:
+            raise RuntimeError(f"Container retry {step} retreat failed: {ret}")
+        if _lift_estop_sent or not rclpy.ok():
+            raise RuntimeError(f"Container retry {step} retreat interrupted")
+        assert_xarm_normal(node, f"after {step_label}")
+
+        actual = np.asarray(
+            arm.get_tcp_pose(is_radian=True), dtype=float
+        ).reshape(6)
+        if (not np.all(np.isfinite(actual))
+                or np.linalg.norm(actual[:3] - target[:3]) > 1.5
+                or np.max(np.abs(np.rad2deg(np.arctan2(
+                    np.sin(actual[3:] - target[3:]),
+                    np.cos(actual[3:] - target[3:]))))) > 1.0):
+            raise RuntimeError(f"Container retry {step} retreat target not reached")
+        return actual
+
+    # 通常リトライはY/Z同時のMoveL 1回。打ち切り時は従来どおりZのみ。
+    step = "yz" if y_mm != 0.0 else "z"
+    node.get_logger().info(
+        f"[RETRY MOVE LINEAR] X={current[0]:.2f}, "
+        f"Y={current[1]:.2f} -> {final_target[1]:.2f} mm, "
+        f"Z={current[2]:.2f} -> {final_target[2]:.2f} mm "
+        f"(dY={y_mm:+.2f} mm, dZ={up_mm:+.2f} mm)"
+    )
+    actual = move_and_verify(final_target, step)
+
+    node.get_logger().info("[RETRY RETREAT] target reached")
+    return actual.tolist()
+
+
 # ============================================================
 # RECOGNITION
 # ============================================================
@@ -650,9 +736,10 @@ def recognize_container_book(node, book_name):
                     query=book_name,
                     sam_device="gpu",
                     target_height_m=0.1,
+                    depth_processing_mode="measured_only",
+                    ocr_threshold=10,
                 )
             )
-
 
             if p_xmax is None:
                 raise RuntimeError("Recognition failed: p_xmax is None")
@@ -832,7 +919,8 @@ def _plan_tcp_reprojection_x_correction(measurement, roll_deg, tcp_pose):
     # Positive TCP-vs-book display gap -> move TCP in camera +X.
     delta_x_mm = float(magnitude_signed_mm * (1 if x_projection > 0 else -1))
     if abs(delta_x_mm) > REPROJECTION_MAX_X_CORRECTION_MM:
-        raise RuntimeError(f'Reprojection correction {delta_x_mm:+.2f} mm exceeds {REPROJECTION_MAX_X_CORRECTION_MM:.1f} mm limit')
+        raise RuntimeError(
+            f'Reprojection correction {delta_x_mm:+.2f} mm exceeds {REPROJECTION_MAX_X_CORRECTION_MM:.1f} mm limit')
     return {
         'signed_tcp_to_book_perpendicular_mm': signed_gap,
         'reaching_adjusted_roll_deg': float(roll_deg),
@@ -844,7 +932,6 @@ def _plan_tcp_reprojection_x_correction(measurement, roll_deg, tcp_pose):
         'source_measurement': 'tcp_reprojection_to_tracked_book_parallel_gap',
         'note': 'Camera-X to robot-X sign comes from handeye/TCP rotation; magnitude uses fixed assumed depth and book-roll cosine.'
     }
-
 
 
 def tracked_container_reaching(node, monitor, hand_worker, p_robot_mm,
@@ -903,6 +990,7 @@ def tracked_container_reaching(node, monitor, hand_worker, p_robot_mm,
             def save():
                 log_path.write_text(json.dumps(correction, ensure_ascii=False, indent=2),
                                     encoding="utf-8")
+
             save()
             print(f"[TRACK MEASURE {pass_index}/2] planned base-X correction: {dx:+.2f} mm")
 
@@ -941,21 +1029,23 @@ def tracked_container_reaching(node, monitor, hand_worker, p_robot_mm,
                           encoding="utf-8")
     print("[REPROJECTION CORRECTION] X correction complete; confirm insertion")
 
-######################input外したいときは直後コメントアウト外す###################################    
+    ######################input外したいときは直後コメントアウト外す###################################
     # return hand_worker, pose.tolist(), wait_user_action()
-######################input外したいとき以下コメントアウトする###################################    
+    ######################input外したいとき以下コメントアウトする###################################
     if _lift_estop_sent or not rclpy.ok():
         raise RuntimeError("Container insertion cancelled")
 
     assert_xarm_normal(node, "before automatic container insertion")
 
     if correction["status"] not in (
-        "completed", "skipped_below_threshold"
+            "completed", "skipped_below_threshold"
     ):
         raise RuntimeError("X correction not completed")
 
     print("[REPROJECTION CORRECTION] X correction complete; automatic insertion")
     return hand_worker, pose.tolist(), "enter"
+
+
 ##################################################################################################
 
 
@@ -987,6 +1077,7 @@ class FrozenTcpArm:
             self._arm,
             name,
         )
+
 
 def wait_xarm_motion_done(timeout=10.0):
     start_time = time.monotonic()
@@ -1032,18 +1123,19 @@ def wait_xarm_motion_done(timeout=10.0):
 
         time.sleep(0.02)
 
+
 # ============================================================
 # SEQUENCE
 # ============================================================
 def return_to_init_and_lift_home(
-    config,
-    node,
-    executor,
-    tp,
-    monitor,
-    lift_delay_sec=0.0,
-    return_side=None,
-    check_hand_safety=None,
+        config,
+        node,
+        executor,
+        tp,
+        monitor,
+        lift_delay_sec=0.0,
+        return_side=None,
+        check_hand_safety=None,
 ):
     """Return via shelf capture_to_init, or init.yaml for container recovery."""
 
@@ -1116,9 +1208,9 @@ def return_to_init_and_lift_home(
             check_parallel_hand()
 
             if (
-                _lift_estop_sent
-                or not rclpy.ok()
-                or waypoint_node.is_failed()
+                    _lift_estop_sent
+                    or not rclpy.ok()
+                    or waypoint_node.is_failed()
             ):
                 raise RuntimeError("Home return interrupted during delay")
 
@@ -1128,9 +1220,9 @@ def return_to_init_and_lift_home(
         # 上下機構をhomeへ移動
         # ============================================
         if (
-            _lift_estop_sent
-            or not rclpy.ok()
-            or waypoint_node.is_failed()
+                _lift_estop_sent
+                or not rclpy.ok()
+                or waypoint_node.is_failed()
         ):
             raise RuntimeError("Home return cancelled before lift command")
 
@@ -1161,9 +1253,9 @@ def return_to_init_and_lift_home(
             executor.spin_once(timeout_sec=0.1)
 
         if (
-            _lift_estop_sent
-            or not rclpy.ok()
-            or waypoint_node.is_failed()
+                _lift_estop_sent
+                or not rclpy.ok()
+                or waypoint_node.is_failed()
         ):
             raise RuntimeError(
                 f"{init_path.name} return failed: {waypoint_node.error_message()}"
@@ -1180,16 +1272,17 @@ def return_to_init_and_lift_home(
         executor.remove_node(waypoint_node)
         waypoint_node.destroy_node()
 
+
 def run_sequence(
-    config,
-    books_master,
-    book_index,
-    node,
-    executor,
-    shelf_manager,
-    tp,
-    monitor,
-    hand_worker,
+        config,
+        books_master,
+        book_index,
+        node,
+        executor,
+        shelf_manager,
+        tp,
+        monitor,
+        hand_worker,
 ):
     # --------------------------------------------------------
     # この時点でxArmは必ず初期姿勢
@@ -1250,8 +1343,8 @@ def run_sequence(
     # 入庫先書架IDはバーコード認識後に解決する。
     # --------------------------------------------------------
     if (
-        book_index < 0
-        or book_index >= len(books_master)
+            book_index < 0
+            or book_index >= len(books_master)
     ):
         raise RuntimeError(
             "book_index out of range: "
@@ -1264,8 +1357,8 @@ def run_sequence(
     ]
 
     if not isinstance(
-        book,
-        dict,
+            book,
+            dict,
     ):
         raise RuntimeError(
             "book JSON entry must be dict: "
@@ -1367,8 +1460,8 @@ def run_sequence(
     # コンテナ高さ設定ミスを検出したら、
     # 間違った高さへ動かす前に停止する。
     if abs(
-        lift_target_mm
-        - EXPECTED_CONTAINER_HEIGHT_MM
+            lift_target_mm
+            - EXPECTED_CONTAINER_HEIGHT_MM
     ) > CONTAINER_HEIGHT_TOLERANCE_MM:
         raise RuntimeError(
             "linear_lift.move_to_container が"
@@ -1463,10 +1556,10 @@ def run_sequence(
         )
 
         if (
-            code != 0
-            or actual_q.shape != (7,)
-            or not np.all(np.isfinite(actual_q))
-            or np.max(np.abs(actual_q - expected_q)) > 1.0
+                code != 0
+                or actual_q.shape != (7,)
+                or not np.all(np.isfinite(actual_q))
+                or np.max(np.abs(actual_q - expected_q)) > 1.0
         ):
             raise RuntimeError(
                 "Recognition recovery requires p7 capture pose"
@@ -1586,12 +1679,27 @@ def run_sequence(
         # ====================================================
         # 書籍への挿入
         # ====================================================
+        # 挿入直前の実測姿勢を保存する。
+        # 電流閾値超過時はこの姿勢へ逆向きに退避させる。
+        if _lift_estop_sent or not rclpy.ok():
+            raise RuntimeError("Container insertion cancelled")
+        assert_xarm_normal(node, "before container insertion")
+        pre_insert_pose = np.asarray(
+            arm.get_tcp_pose(is_radian=True), dtype=float
+        ).reshape(6).tolist()
+        if not np.all(np.isfinite(pre_insert_pose)):
+            raise RuntimeError("Invalid pre-insertion pose")
+
         insert_result = (
             arm.moveL_to_storage_insert_z_with_current_monitor(
-                velocity=40.0,
-                acceleration=40.0,
-                retry_capture_pose=capture_pose,
-                retry_reaching_x_mm=first_reaching_robot_x_mm,
+                velocity=20.0,
+                acceleration=20.0,
+                j1_threshold=2.8,
+                j2_threshold=8.0,
+                j2_drop_threshold=2.0,
+                j4_drop_threshold=0.8,
+                retry_capture_pose=pre_insert_pose,
+                retry_reaching_x_mm=pre_insert_pose[0],
                 retry_x_offset_mm=0.0,
                 log_dir=Path(shot_dir) / "container_from_retrieval" / "container_insert_currents",
                 roll_deg=float(np.degrees(adjusted_roll)),
@@ -1620,7 +1728,7 @@ def run_sequence(
             print(f"[EMPTY GRASP] position={grasp_position}")
             # 空把持時はまだ挿入位置にいる。まず挿入前の実測TCPへ
             # 逆経路で退避する。電流超過時の退避済み姿勢とは区別する。
-            retry_pose = np.asarray(reaching_pose, dtype=float).reshape(6).tolist()
+            retry_pose = list(pre_insert_pose)
             if not np.all(np.isfinite(retry_pose)):
                 raise RuntimeError("Invalid pre-insertion retreat pose")
             if _lift_estop_sent or not rclpy.ok():
@@ -1642,13 +1750,22 @@ def run_sequence(
             if not isinstance(retry_pose, (list, tuple)) or len(retry_pose) != 6:
                 raise RuntimeError(f"Invalid retry_target_pose: {retry_pose}")
             retry_pose = [float(v) for v in retry_pose]
+            # 低レベル関数の退避先が挿入前の姿勢になっていることも確認する。
+            expected_pre = np.asarray(pre_insert_pose, dtype=float)
+            reported = np.asarray(retry_pose, dtype=float)
+            if (not np.all(np.isfinite(reported))
+                    or np.linalg.norm(reported[:3] - expected_pre[:3]) > 1.5
+                    or np.max(np.abs(np.rad2deg(np.arctan2(
+                        np.sin(reported[3:] - expected_pre[3:]),
+                        np.cos(reported[3:] - expected_pre[3:]))))) > 1.0):
+                raise RuntimeError("Current-threshold retreat did not target pre-insertion pose")
             node.get_logger().warn(
                 f"[STORAGE RETRY] current threshold: {insert_result.get('trigger_joint', 'UNKNOWN')}"
             )
         else:
             raise RuntimeError(f"Container insertion failed: {insert_result}")
 
-        # 退避完了を実測で確認してからp7に戻る。
+        # 挿入前への退避完了を実測で確認する。
         assert_xarm_normal(node, "after container retry retreat")
         actual = np.asarray(arm.get_tcp_pose(is_radian=True), dtype=float).reshape(6)
         expected = np.asarray(retry_pose, dtype=float).reshape(6)
@@ -1660,14 +1777,28 @@ def run_sequence(
             raise RuntimeError("Container retry retreat target not reached")
 
         is_last_attempt = storage_retry_count >= MAX_STORAGE_INSERT_RETRIES
-        print(f"[STORAGE RETRY] reason={failure_reason}, attempt={storage_retry_count + 1}/{MAX_STORAGE_INSERT_RETRIES + 1}")
-        return_to_capture_with_hand_close(
-            node, monitor, hand_worker, capture_pose,
-            f"storage_{failure_reason}_retry_capture_{storage_retry_count + 1}",
+        print(
+            f"[STORAGE RETRY] reason={failure_reason}, attempt={storage_retry_count + 1}/{MAX_STORAGE_INSERT_RETRIES + 1}")
+        if _lift_estop_sent or not rclpy.ok():
+            raise RuntimeError("Container retry recovery cancelled")
+
+        # 通常リトライはZ+150 mm、Y+80 mmを同時に直線移動。
+        # 打ち切り時は従来どおり上方退避のみ行い、p7経由で復帰する。
+        raise_for_container_retry(
+            node, monitor, capture_pose,
+            f"storage_{failure_reason}_retry_up_{storage_retry_count + 1}",
+            move_y=not is_last_attempt,
         )
-        move_to_container_capture_p7(node, monitor)
+        # 退避完了確認後にハンドを閉じる。
+        safe_hand_grasp(hand_worker)
 
         if is_last_attempt:
+            # 打ち切り時だけ元の撮影姿勢p7を経由して既存のホーム復帰。
+            return_to_capture_tcp_pose(
+                node, monitor, capture_pose,
+                "storage_retry_limit_return_capture",
+            )
+            move_to_container_capture_p7(node, monitor)
             # 既存のp7確認付き初期姿勢復帰を再利用する。
             result = recognition_failed_return(
                 RuntimeError(f"{failure_reason}: retry limit exceeded")
@@ -1685,6 +1816,9 @@ def run_sequence(
 
         # カメラ振動待ち
         time.sleep(0.5)
+        if _lift_estop_sent or not rclpy.ok():
+            raise RuntimeError("Container retry recognition cancelled")
+        assert_xarm_normal(node, "before retry recognition from raised pose")
 
         # ====================================================
         # ハンドCLOSE状態で再認識
@@ -1702,6 +1836,15 @@ def run_sequence(
                 )
             )
         except ContainerRecognitionError as exc:
+            # 再認識位置はp7ではない。既存のホーム復帰の前提を満たす。
+            if _lift_estop_sent or not rclpy.ok():
+                raise RuntimeError("Recognition recovery cancelled") from exc
+            assert_xarm_normal(node, "before retry recognition failure return")
+            return_to_capture_tcp_pose(
+                node, monitor, capture_pose,
+                "storage_retry_recognition_failed_return_capture",
+            )
+            move_to_container_capture_p7(node, monitor)
             return recognition_failed_return(exc)
 
         adjusted_roll = adjust_roll_like_retrieval(
@@ -1743,7 +1886,6 @@ def run_sequence(
         # 再挿入をやめてp7へ戻る
         # ----------------------------------------------------
         if retry_action == "ctrl_d":
-
             node.get_logger().warn(
                 "[STORAGE RETRY] "
                 "Ctrl+D -> retry insertion cancelled"
@@ -1795,12 +1937,10 @@ def run_sequence(
 
         continue
 
-
     assert_xarm_normal(
         node,
         "after container insertion",
     )
-
 
     # 斜め引き抜き（X=-32 mm, Z=+120 mm）
     safe_motion(
@@ -1811,9 +1951,8 @@ def run_sequence(
 
     assert_xarm_normal(node, "after storage retract")
 
-    
     # --------------------------------------------------------
-    #バーコード読み取り姿勢へ
+    # バーコード読み取り姿勢へ
     # --------------------------------------------------------
     node.get_logger().info(
         "[BARCODE] move from storage capture pose to barcode pose"
@@ -1841,8 +1980,8 @@ def run_sequence(
     # -> 全滅ならPP-OCRv5
     # ========================================================
     book_barcode_shot_dir = (
-        Path(shot_dir)
-        / "book_barcode"
+            Path(shot_dir)
+            / "book_barcode"
     )
     barcode_capture_path = BARCODE_CAPTURE_YAML
     try:
@@ -1877,7 +2016,7 @@ def run_sequence(
             lambda: WaypointPlayer.play_with_arm(
                 arm=arm,
                 yaml_path=(
-                    CONFIG_DIR / "leftside_to_rightside_v1.yaml"
+                        CONFIG_DIR / "leftside_to_rightside_v1.yaml"
                 ),
                 start_name="p2",
                 end_name="p3",
@@ -1914,7 +2053,6 @@ def run_sequence(
                 book.get("ISBN_number", "")
             ).strip()
             barcode_method = "fallback_original_book"
-
 
         barcode_capture_path = BARCODE_RIGHT_TO_CAPTURE_YAML
 
@@ -1968,7 +2106,6 @@ def run_sequence(
         f"tcp_offset="
         f"{destination_tcp_z_offset_mm:.1f} mm"
     )
-
 
     print("")
     print("========================================")
@@ -2072,7 +2209,6 @@ def run_sequence(
 
         assert_xarm_normal(node, "after storage tcp z offset")
 
-
     node.get_logger().info(
         f"[STORAGE LIFT] reached {actual_lift_mm:.2f} mm -> start storage recognition"
     )
@@ -2116,6 +2252,7 @@ def run_sequence(
         "barcode_method": barcode_method,
     }
 
+
 # ============================================================
 # MAIN
 # ============================================================
@@ -2140,7 +2277,7 @@ def main():
             "strage_capture_tobarcode.yaml not found: "
             f"{STORAGE_CAPTURE_TO_BARCODE_YAML}"
         )
-        
+
     if not BARCODE_CAPTURE_YAML.exists():
         raise FileNotFoundError(
             "barcode_capture.yaml not found: "
@@ -2261,8 +2398,8 @@ def main():
         )
 
         if (
-            book_index < 0
-            or book_index >= len(books_master)
+                book_index < 0
+                or book_index >= len(books_master)
         ):
             raise RuntimeError(
                 "START_BOOK_INDEX out of range: "
@@ -2317,10 +2454,10 @@ def main():
             # 初期姿勢への復帰後、次の本へ進む
             # ====================================================
             if result_type in (
-                "storage_completed",
-                "recognition_failed",
-                "empty_grasp_fail",
-                "current_threshold_fail",
+                    "storage_completed",
+                    "recognition_failed",
+                    "empty_grasp_fail",
+                    "current_threshold_fail",
             ):
                 assert_xarm_normal(node, "before next storage cycle")
 
@@ -2374,7 +2511,7 @@ def main():
                 tp.destroy_node()
         except Exception:
             pass
- 
+
         try:
             node.destroy_node()
         except Exception:

@@ -8,6 +8,7 @@ from contextlib import ExitStack,contextmanager
 from types import ModuleType,FunctionType,SimpleNamespace
 from pathlib import Path
 from copy import deepcopy
+from dataclasses import replace  # 嶋崎改良：候補選択結果の更新
 import tempfile
 import cv2
 import numpy as np
@@ -21,6 +22,15 @@ from detection.pro_handbook.sam_py_demo.book_mask_postprocess import postprocess
 from storage.front_edge_roi import SlantedROI, build_slanted_roi
 
 ORIGINAL_SELECTOR=vertex.select_bookend_vertex
+
+# 嶋崎改良 開始：把持書籍に隣接する隙間候補の除外設定
+# Horizontal adjacency tolerance in image pixels. The whole-gap guard leaves
+# candidate masks and widths unchanged. When Bookend is absent, these same
+# margins also define the held-book-side fallback horizontal ROI.
+HELD_BOOK_GAP_REJECT_MARGIN_LEFT_PX = 40
+HELD_BOOK_GAP_REJECT_MARGIN_RIGHT_PX = 2
+_HELD_GAP_REASON = 'adjacent_to_held_book'
+# 嶋崎改良 終了
 
 def _clone(module,**overrides):
     """Rebind local Python function globals to one private engine namespace."""
@@ -120,8 +130,207 @@ def upper_reach(check,metadata):
                   sweep_baseline_required_y_px=initial['storage_space_upper_reach_required_y_px'])
     return result
 
+# 嶋崎改良 開始：隣接する隙間候補をID単位で除外し、残りから再選択
+def _reject_held_adjacent_spaces(result, spine_masks, held):
+    """Reject complete space IDs, preserving final_labels and all gap masks."""
+    margin_left = int(HELD_BOOK_GAP_REJECT_MARGIN_LEFT_PX)
+    margin_right = int(HELD_BOOK_GAP_REJECT_MARGIN_RIGHT_PX)
+
+    if margin_left < 0 or margin_right < 0:
+        raise ValueError('Held-book gap margins must be nonnegative')
+    held_ids = sorted(set(map(int, held)))
+    info = {
+        'margin_left_px': margin_left,
+        'margin_right_px': margin_right,
+        'direction': 'horizontal',
+        'held_spine_indices': held_ids,
+        'rejected_space_ids': [],
+        'selected_space_id_before': result.selected_space_id,
+        'selected_space_id_after': result.selected_space_id,
+        'candidate_masks_modified': False,
+    }
+    if not held_ids:
+        return result, {**info, 'reason': 'no_held_spine'}
+
+    labels = np.asarray(result.final_labels)
+    masks = np.asarray(spine_masks, dtype=bool)
+    if (labels.ndim != 2 or masks.ndim != 3
+            or masks.shape[1:] != labels.shape
+            or held_ids[0] < 0 or held_ids[-1] >= len(masks)):
+        raise RuntimeError('Held-book gap guard: invalid mask or index')
+
+    held_mask = np.any(masks[held_ids], axis=0)
+    if not held_mask.any():
+        raise RuntimeError('Held-book gap guard: held mask is empty')
+
+    # Expand only the test band horizontally. No candidate is cropped.
+    near = held_mask.copy()
+
+    # 画像左側へのマスク拡張
+    for dx in range(1, min(margin_left, labels.shape[1] - 1) + 1):
+        near[:, :-dx] |= held_mask[:, dx:]
+
+    # 画像右側へのマスク拡張
+    for dx in range(1, min(margin_right, labels.shape[1] - 1) + 1):
+        near[:, dx:] |= held_mask[:, :-dx]
+    touching_ids = set(map(int, np.unique(labels[near])))
+    touching_ids.discard(0)
+
+    spaces = []
+    rejected = []
+    for space in result.spaces:
+        space_id = int(space['space_id'])
+        if space_id not in touching_ids:
+            spaces.append(space)
+            continue
+        item = dict(space)
+        reasons = list(item.get('selection_ineligibility_reasons') or [])
+        if _HELD_GAP_REASON not in reasons:
+            reasons.append(_HELD_GAP_REASON)
+        item['selection_eligible'] = False
+        item['selection_ineligibility_reasons'] = reasons
+        item['held_book_gap_rejected'] = True
+        spaces.append(item)
+        rejected.append(space_id)
+
+    if not rejected:
+        return result, {**info, 'reason': 'no_adjacent_candidate'}
+    info['rejected_space_ids'] = sorted(rejected)
+    eligible = [s for s in spaces if s.get('selection_eligible')]
+    selected_id = result.selected_space_id
+    selected = result.selected_space
+    selected_mask = result.selected_space_mask
+
+    # Keep the engine's existing choice unless it is one of the rejected IDs.
+    if selected_id is not None and int(selected_id) in rejected:
+        if eligible:
+            # The score fields are the ones published by Storage_SAM3.py.
+            # Verify that this ordering reproduces the engine's original
+            # winner before using it to pick the best remaining candidate.
+            def score(s):
+                fields = s['selection_score']
+                return (
+                    float(fields['book_bottom_side_width_px']),
+                    float(fields['book_bottom_minus_top_width_px']),
+                    int(fields['area_px']),
+                    int(fields['space_id_tie_break']),
+                )
+
+            original_eligible = [
+                s for s in result.spaces if s.get('selection_eligible')]
+            try:
+                original_winner = max(original_eligible, key=score)
+                if int(original_winner['space_id']) != int(selected_id):
+                    raise ValueError('original selection does not match score order')
+                selected = max(eligible, key=score)
+            except (KeyError, TypeError, ValueError) as error:
+                raise RuntimeError(
+                    'Held-book gap guard: cannot verify candidate ranking; '
+                    'no alternative selected'
+                ) from error
+            selected_id = int(selected['space_id'])
+            selected_mask = labels == selected_id
+            if not selected_mask.any():
+                raise RuntimeError('Held-book gap guard: alternative mask is empty')
+        else:
+            selected_id = None
+            selected = None
+            selected_mask = np.zeros_like(labels, dtype=bool)
+
+    info.update(selected_space_id_after=selected_id,
+                remaining_eligible_space_ids=sorted(
+                    int(s['space_id']) for s in eligible),
+                reason='whole_adjacent_candidates_excluded')
+    final_selection = dict(result.final_space_selection)
+    final_selection.update(
+        selected_space_id=selected_id,
+        held_book_gap_guard=info,
+        selection_before_held_book_gap_guard=deepcopy(result.final_space_selection),
+    )
+    updated = replace(
+        result,
+        spaces=spaces,
+        selected_space_id=selected_id,
+        selected_space=selected,
+        selected_space_mask=selected_mask,
+        final_space_selection=final_selection,
+    )
+    print(f"[HELD BOOK GAP GUARD] rejected={info['rejected_space_ids']}, "
+          f"eligible={info['remaining_eligible_space_ids']}, "
+          f"selected={info['selected_space_id_before']} -> {selected_id}")
+    return updated, info
+# 嶋崎改良 終了
+
+
+# 嶋崎改良 開始：Bookendが0個の2nd/3rdで把持書籍を基準に横ROIを作る
+def _create_held_book_fallback_roi(
+    spine_masks, book_end_masks, left_book_end, right_book_end, image_shape,
+    *, held, capture_view, original_error
+):
+    """Bookend未検出時に限り、把持書籍のマージン外を認識対象とする。"""
+    if (capture_view not in ("2nd", "3rd")
+            or len(book_end_masks) != 0
+            or left_book_end is not None or right_book_end is not None
+            or not held):
+        return None
+
+    masks = np.asarray(spine_masks, dtype=bool)
+    held_ids = sorted(set(map(int, held)))
+    if (masks.ndim != 3 or masks.shape[1:] != tuple(image_shape)
+            or held_ids[0] < 0 or held_ids[-1] >= len(masks)):
+        return None
+
+    # SAM3の把持書籍マスクから、画像座標でBBOXを算出する。
+    # bbox_xyxy_from_mask の右端は排他的（half-open）。
+    held_mask = np.any(masks[held_ids], axis=0)
+    bbox = recognition.bbox_xyxy_from_mask(held_mask)
+    if bbox is None:
+        return None
+
+    margin_left = int(HELD_BOOK_GAP_REJECT_MARGIN_LEFT_PX)
+    margin_right = int(HELD_BOOK_GAP_REJECT_MARGIN_RIGHT_PX)
+    if margin_left < 0 or margin_right < 0:
+        raise ValueError("Held-book gap margins must be nonnegative")
+
+    width = int(image_shape[1])
+    if capture_view == "2nd":
+        # 画像右側：把持書籍右端＋右マージンから画像右端まで
+        bounds = (bbox[2] + margin_right, width)
+        side = "right"
+    else:
+        # 画像左側：画像左端から把持書籍左端－左マージンまで
+        bounds = (0, bbox[0] - margin_left)
+        side = "left"
+
+    # 横ROIのみ上書き。縦ROIの決定、書籍マスク選択、IQRによる
+    # 外れ値除去は従来のcreate_roi()に任せ、元画像座標を維持する。
+    roi, error, details = recognition.create_roi(
+        spine_masks, book_end_masks, left_book_end, right_book_end,
+        image_shape, horizontal_roi_override=bounds,
+    )
+    details["held_book_fallback"] = {
+        "capture_view": capture_view,
+        "search_side": side,
+        "held_book_bbox": bbox,
+        "held_book_spine_indices": held_ids,
+        "margin_left_px": margin_left,
+        "margin_right_px": margin_right,
+        "requested_horizontal_roi_x": list(bounds),
+        "original_roi_error": original_error,
+        "success": roi is not None,
+    }
+    print(
+        f"[BOOKEND ROI FALLBACK] view={capture_view}, side={side}, "
+        f"held_bbox={bbox}, margin_left={margin_left}, "
+        f"margin_right={margin_right}, roi={roi}, error={error}"
+    )
+    return roi, error, details
+# 嶋崎改良 終了
+
+
 def _engine(rgb,spine,ends,held,*,improvements,enable_completion,
-            roi_boundary_mode='front_edge_parallel_v2',depth=None,depth_scale=None):
+            roi_boundary_mode='front_edge_parallel_v2',depth=None,depth_scale=None,
+            capture_view=None):  # 嶋崎改良：撮影視点を追加
     # cv2's candidate-label capture is private too; other jobs never see it.
     local_cv=SimpleNamespace(**vars(cv2))
     engine=_clone(recognition,cv2=local_cv)
@@ -131,6 +340,19 @@ def _engine(rgb,spine,ends,held,*,improvements,enable_completion,
     local_roi=_clone(fallback,original=local_vertex)
     def create_roi(*args,**kwargs):
         roi,error,details=local_roi.create_roi(*args,**kwargs,excluded=held)
+
+        # 嶋崎改良 開始：元のBookend ROIが作れない場合だけフォールバック
+        if roi is None:
+            held_fallback = _create_held_book_fallback_roi(
+                *args, **kwargs, held=held,
+                capture_view=capture_view, original_error=error,
+            )
+            if held_fallback is not None:
+                # 代替ROIのX境界は垂直に固定。
+                # Bookend由来の傾斜補正で把持書籍側に広がることを防ぐ。
+                return held_fallback
+        # 嶋崎改良 終了
+
         if roi_boundary_mode in ('front_edge_parallel','front_edge_parallel_v2') and roi is not None:
             roi,details=build_slanted_roi(roi,details,
                 (args[2],args[3],args[1]),args[0],depth,depth_scale,mode=roi_boundary_mode)
@@ -147,6 +369,12 @@ def _engine(rgb,spine,ends,held,*,improvements,enable_completion,
         bc=stack.enter_context(local_boundary.validation_boundaries(held)) if improvements else None
         result=engine.recognize_storage_space(rgb,spine,ends,blocked_book_spine_indices=set(held),
                    held_book_occlusion_policy=recognition.HELD_BOOK_OCCLUSION_POLICY_ADJACENT_PAIRS)
+        # 嶋崎改良 開始：隙間認識後に候補単位の除外を実行
+        # Apply the same whole-candidate guard to the baseline and final
+        # E_noD runs, before either is used for geometry or motion planning.
+        result, gap_guard = _reject_held_adjacent_spaces(result, spine.masks, held)
+        result._enod_held_book_gap_guard = gap_guard
+        # 嶋崎改良 終了
         physical=np.any(ext.get('effective_masks',spine.masks),axis=0)|np.any(spine.masks,axis=0)|np.any(ends.masks,axis=0)
         result._enod_physical_obstacles=physical
         # Retain the exact obstacle-extension output for offline diagnostics.
@@ -163,7 +391,8 @@ def _completion_gate(rgb,depth,intr,depth_scale,spine,ends,held,inference,geomet
     from storage.planner import evaluate_storage_capture_candidate
     from storage.config import TEST_BOOK_WIDTH_MM
     baseline=_engine(rgb,spine,ends,held,improvements=False,enable_completion=False,
-                     roi_boundary_mode='vertical')
+                     roi_boundary_mode='vertical',
+                     capture_view=inference.get('capture_view'))  # 嶋崎改良：基準側も同じ視点
     info={'source':'computed_from_current_RGBD_and_SAM_no_history','post_run':False}
     if baseline.selected_space_id is None:return True,{**info,'reason':'baseline_no_candidate'}
     try:
@@ -197,10 +426,12 @@ def recognize(rgb,depth,intr,depth_scale,spine,ends,held,inference,geometry_kwar
         raise ValueError('E_noD requires RGB-D and intrinsics for the baseline-completion gate')
     enabled,gate=_completion_gate(rgb,depth,intr,depth_scale,spine,ends,set(held),inference,geometry_kwargs)
     result=_engine(rgb,spine,ends,set(held),improvements=True,enable_completion=enabled,
-                   roi_boundary_mode=roi_boundary_mode,depth=depth,depth_scale=depth_scale)
+                   roi_boundary_mode=roi_boundary_mode,depth=depth,depth_scale=depth_scale,
+                   capture_view=inference.get('capture_view'))  # 嶋崎改良：最終認識へ視点を渡す
     result._enod_profile={'method':'E_noD','upper_reach_delta_px':12,'candidate_bottom_extrapolation':'original_ON',
         'boundary_cleanup':'retrieval_remove_islands_nonheld_copy','bookend_priority':'interior_preserve_quadrilateral',
         'completion_enabled':enabled,'completion_gate':gate,'roi_boundary_mode':roi_boundary_mode,
+        'held_book_gap_guard':result._enod_held_book_gap_guard,  # 嶋崎改良：除外結果の記録
         'global_monkeypatch':False,
         'master_json_used':False}
     return result
@@ -212,6 +443,14 @@ def guard_post(selected,corrected,info,metadata):
     old=np.asarray(selected,bool);mask=np.asarray(corrected,bool).copy()
     if isinstance(result.roi,SlantedROI):
         mask &= result.roi.mask()|old
+    # 嶋崎改良 開始：後段の追加補正が把持書籍側の除外範囲へ広がるのを防ぐ
+    elif (result.roi is not None
+            and result.roi_determination.get('held_book_fallback')):
+        x1, _, x2, _ = result.roi
+        allowed = np.zeros_like(mask)
+        allowed[:, x1:x2] = True
+        mask &= allowed | old
+    # 嶋崎改良 終了
     removed=mask&~old&result._enod_physical_obstacles;mask&=~removed
     _,labels=cv2.connectedComponents(mask.astype(np.uint8),connectivity=8)
     keep=np.isin(labels,np.unique(labels[old&mask]))
