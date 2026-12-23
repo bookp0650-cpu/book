@@ -1,0 +1,46 @@
+[
+  {
+    "book_name": "超人ロック風の抱擁",
+    "display_name": "少年画報社",
+    "SPEC_1": "聖悠紀",
+    "SPEC_2": "1",
+    "ISBN_number": "9784785936648",
+    "bookshelf_ID": "1-1-1-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "潔く柔く",
+    "display_name": "集英社",
+    "SPEC_1": "いくえみ綾",
+    "SPEC_2": "1",
+    "ISBN_number": "9784088478043",
+    "bookshelf_ID": "1-1-1-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ライダーズ・バイブル",
+    "display_name": "講談社",
+    "SPEC_1": "",
+    "ISBN_number": "9784062019613",
+    "bookshelf_ID": "1-1-1-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "白竜legend",
+    "display_name": "日本文芸社",
+    "SPEC_1": "天王寺大",
+    "SPEC_2": "2",
+    "ISBN_number": "9784537108330",
+    "bookshelf_ID": "1-1-1-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ONE PIECE",
+    "display_name": "集英社",
+    "SPEC_1": "尾田栄一郎",
+    "SPEC_2": "89",
+    "ISBN_number": "9784088814964",
+    "bookshelf_ID": "1-1-1-1",
+    "book_width": "14"
+  }
+]

@@ -562,6 +562,79 @@ def calculate_triangular_spacer_geometry(
     )
 
 
+# Require this much robust minimum free width before using direct insertion.
+# The capacity gate (G_max > held book width) remains independent.
+DIRECT_INSERT_MIN_WIDTH_BOOK_MULTIPLIER = 2.0
+# Do not infer which neighboring book to push from near-identical tilts.
+NARROW_SPACE_MIN_TILT_SIDE_DIFFERENCE_DEG = 1.0
+
+
+def direct_insert_has_minimum_clearance(
+    bottleneck_opening_mm: float,
+    book_width_mm: float = TEST_BOOK_WIDTH_MM,
+) -> bool:
+    minimum = finite_float(bottleneck_opening_mm)
+    width = finite_float(book_width_mm)
+    if minimum is None or minimum < 0 or width is None or width <= 0:
+        raise RuntimeError("invalid minimum opening or held-book width")
+    return minimum >= DIRECT_INSERT_MIN_WIDTH_BOOK_MULTIPLIER * width
+
+
+def select_narrow_opening_spacer_side(
+    decision: StorageSpaceClassification,
+    guide_side: str | None,
+) -> StorageSpaceClassification | None:
+    """For narrow rectangles/direct_insert, select a tilted spacer motion only
+    when the larger boundary tilt and recognized image guide agree.
+
+    Return None rather than inventing a side for genuinely parallel books.
+    """
+    left = finite_float(decision.left_boundary_tilt_deg)
+    right = finite_float(decision.right_boundary_tilt_deg)
+    image_angle = finite_float(decision.image_guide_angle_deg)
+    if left is None or right is None or image_angle is None:
+        return None
+    difference = left - right
+    min_difference = max(
+        NARROW_SPACE_MIN_TILT_SIDE_DIFFERENCE_DEG,
+        float(AMBIGUOUS_TILT_EQUAL_EPSILON_DEG),
+    )
+    if abs(difference) <= min_difference:
+        return None
+    tilted_side = 'left' if difference > 0 else 'right'
+    # Avoid commanding the wrong xArm/Y/SP_ROT direction on noisy recognition.
+    if guide_side != tilted_side:
+        return None
+    if (tilted_side == 'left' and image_angle >= 90.0) or (
+        tilted_side == 'right' and image_angle <= 90.0
+    ):
+        return None
+    target_classification = (
+        'triangular_left_tilted' if tilted_side == 'left'
+        else 'triangular_right_tilted'
+    )
+    return StorageSpaceClassification(
+        selected_space_id=decision.selected_space_id,
+        left_boundary_tilt_deg=decision.left_boundary_tilt_deg,
+        right_boundary_tilt_deg=decision.right_boundary_tilt_deg,
+        classification=target_classification,
+        tilted_side=tilted_side,
+        image_guide_angle_deg=decision.image_guide_angle_deg,
+        xarm_d_roll_rad=decision.xarm_d_roll_rad,
+        spacer_command_angle_deg=decision.spacer_command_angle_deg,
+        book_bottom_side_width_px=decision.book_bottom_side_width_px,
+        reasons=tuple(decision.reasons) + (
+            'narrow_space_spacer_fallback_from_' + decision.classification,
+        ),
+        tilt_difference_deg=decision.tilt_difference_deg,
+        difference_threshold_deg=decision.difference_threshold_deg,
+        classification_source='narrow_minimum_width_tilt_side_fallback',
+        ambiguous_bottleneck_opening_mm=decision.ambiguous_bottleneck_opening_mm,
+        ambiguous_bottleneck_valid_row_count=decision.ambiguous_bottleneck_valid_row_count,
+        fallback_selected_by_larger_boundary=tilted_side,
+    )
+
+
 def plan_storage_spacer(
     *,
     classification: str,
@@ -598,54 +671,8 @@ def plan_storage_spacer(
 
     required_opening = width + clearance
 
-    if classification == "direct_insert":
-        bottleneck = finite_float(direct_insert_bottleneck_mm)
-
-        if bottleneck is None or bottleneck < 0.0:
-            raise RuntimeError(
-                "direct-insert bottleneck must be finite and nonnegative: "
-                f"{direct_insert_bottleneck_mm}"
-            )
-
-        if (
-            direct_insert_valid_row_count is None
-            or int(direct_insert_valid_row_count)
-            < CONTACT_OPENING_MIN_VALID_ROWS
-        ):
-            raise RuntimeError(
-                "too few valid rows for direct-insert bottleneck plan: "
-                f"{direct_insert_valid_row_count}"
-                f"<{CONTACT_OPENING_MIN_VALID_ROWS}"
-            )
-
-        # The ambiguous fallback intentionally compares against the held-book
-        # width only. STORAGE_CLEARANCE_MM is not part of this direct-insert
-        # experiment's acceptance criterion.
-        if bottleneck <= width:
-            raise RuntimeError(
-                "direct insert requires physical bottleneck > held book "
-                f"width: {bottleneck:.6f}<={width:.6f} mm"
-            )
-
-        return StorageSpacerPlan(
-            classification=classification,
-            book_width_mm=width,
-            clearance_mm=clearance,
-            required_opening_mm=width,
-            bottleneck_opening_mm=bottleneck,
-            required_additional_opening_mm=0.0,
-            spacer_required=False,
-            spacer_angle_magnitude_deg=None,
-            spacer_command_angle_deg=None,
-            feasible=True,
-            decision="direct_insert_without_spacer",
-            reason=(
-                "ambiguous boundaries but physical bottleneck exceeds held "
-                "book width"
-            ),
-            bottleneck_percentile=RECTANGULAR_BOTTLENECK_PERCENTILE,
-            valid_row_count=int(direct_insert_valid_row_count),
-        )
+    if classification in {"rectangular", "direct_insert"}:
+        raise RuntimeError("Direct insertion disabled: left/right spacer classification required")
 
     if classification in {
         "triangular_left_tilted",
@@ -685,111 +712,7 @@ def plan_storage_spacer(
             triangular_geometry=geometry,
         )
 
-    if classification == "rectangular":
-        bottleneck = finite_float(rectangular_bottleneck_mm)
-
-        if bottleneck is None or bottleneck < 0.0:
-            raise RuntimeError(
-                "rectangular bottleneck must be finite and nonnegative: "
-                f"{rectangular_bottleneck_mm}"
-            )
-
-        if (
-            rectangular_valid_row_count is None
-            or int(rectangular_valid_row_count)
-            < CONTACT_OPENING_MIN_VALID_ROWS
-        ):
-            raise RuntimeError(
-                "too few valid rows for rectangular bottleneck plan: "
-                f"{rectangular_valid_row_count}"
-                f"<{CONTACT_OPENING_MIN_VALID_ROWS}"
-            )
-
-        percentile = RECTANGULAR_BOTTLENECK_PERCENTILE
-        valid_row_count = int(rectangular_valid_row_count)
-
-    else:
-        return StorageSpacerPlan(
-            classification=classification,
-            book_width_mm=width,
-            clearance_mm=clearance,
-            required_opening_mm=required_opening,
-            bottleneck_opening_mm=None,
-            required_additional_opening_mm=None,
-            spacer_required=False,
-            spacer_angle_magnitude_deg=None,
-            spacer_command_angle_deg=None,
-            feasible=False,
-            decision="unsupported",
-            reason=f"unsupported storage classification: {classification}",
-        )
-
-    additional = max(0.0, required_opening - bottleneck)
-    spacer_required = additional > 0.0
-
-    if not spacer_required:
-        return StorageSpacerPlan(
-            classification=classification,
-            book_width_mm=width,
-            clearance_mm=clearance,
-            required_opening_mm=required_opening,
-            bottleneck_opening_mm=bottleneck,
-            required_additional_opening_mm=0.0,
-            spacer_required=False,
-            spacer_angle_magnitude_deg=0.0,
-            spacer_command_angle_deg=None,
-            feasible=True,
-            decision="spacer_not_required",
-            reason="bottleneck opening already satisfies required opening",
-            bottleneck_percentile=percentile,
-            valid_row_count=valid_row_count,
-        )
-
-    if additional > length:
-        return StorageSpacerPlan(
-            classification=classification,
-            book_width_mm=width,
-            clearance_mm=clearance,
-            required_opening_mm=required_opening,
-            bottleneck_opening_mm=bottleneck,
-            required_additional_opening_mm=additional,
-            spacer_required=True,
-            spacer_angle_magnitude_deg=None,
-            spacer_command_angle_deg=None,
-            feasible=False,
-            decision="mechanism_capacity_exceeded",
-            reason=(
-                "required additional opening exceeds spacer effective length; "
-                "request is not clipped to 90 degrees"
-            ),
-            bottleneck_percentile=percentile,
-            valid_row_count=valid_row_count,
-        )
-
-    angle_magnitude = calculate_spacer_angle_deg(
-        additional,
-        effective_length_mm=length,
-    )
-
-    return StorageSpacerPlan(
-        classification=classification,
-        book_width_mm=width,
-        clearance_mm=clearance,
-        required_opening_mm=required_opening,
-        bottleneck_opening_mm=bottleneck,
-        required_additional_opening_mm=additional,
-        spacer_required=True,
-        spacer_angle_magnitude_deg=angle_magnitude,
-        spacer_command_angle_deg=None,
-        feasible=False,
-        decision="escape_capacity_unavailable",
-        reason=(
-            "rectangular_space_requires_expansion_but_escape_capacity_"
-            "is_unavailable"
-        ),
-        bottleneck_percentile=percentile,
-        valid_row_count=valid_row_count,
-    )
+    raise RuntimeError(f"Unsupported mandatory-spacer classification: {classification}")
 
 
 def determine_spacer_command_angle(
@@ -903,13 +826,20 @@ def build_right_and_forward_move_delta(
         )
     return [forward_x, right_y, 0.0, 0.0, 0.0, 0.0]
 
+# Tilt-difference threshold for deciding rectangular vs triangular openings.
+# The original config value (5 deg) misclassified measured 4.57/4.69 deg
+# triangular openings as rectangular in the 2026-10-24 field trial.
+# Keep a local, auditable test calibration until the original config is supplied.
+STORAGE_SHAPE_TILT_DIFFERENCE_THRESHOLD_DEG = 4.0
+
+
 def classify_boundary_tilts(
     left_tilt_deg: float,
     right_tilt_deg: float,
     *,
     vertical_tolerance_deg: float = VERTICAL_ANGLE_TOLERANCE_DEG,
     difference_threshold_deg: float = (
-        BOUNDARY_TILT_DIFFERENCE_THRESHOLD_DEG
+        STORAGE_SHAPE_TILT_DIFFERENCE_THRESHOLD_DEG
     ),
 ) -> tuple[str, str | None, float]:
     """Apply the absolute-plus-relative boundary shape rules."""
@@ -952,7 +882,7 @@ def resolve_ambiguous_storage_space(
     book_width_mm: float = TEST_BOOK_WIDTH_MM,
     equal_tilt_epsilon_deg: float = AMBIGUOUS_TILT_EQUAL_EPSILON_DEG,
 ) -> AmbiguousStorageResolution:
-    """Resolve an ambiguous shape using strict width, then larger tilt."""
+    """Always resolve ambiguous shape by larger boundary tilt, never direct insert."""
     left = finite_float(left_tilt_deg)
     right = finite_float(right_tilt_deg)
     bottleneck = finite_float(bottleneck_opening_mm)
@@ -972,18 +902,6 @@ def resolve_ambiguous_storage_space(
     if epsilon is None or epsilon < 0.0:
         raise RuntimeError(f"invalid equal-tilt epsilon: {equal_tilt_epsilon_deg}")
 
-    # Deliberately strict and deliberately excludes STORAGE_CLEARANCE_MM.
-    if bottleneck > book_width:
-        return AmbiguousStorageResolution(
-            classification="direct_insert",
-            tilted_side=None,
-            selected_by_larger_boundary=None,
-            reason=(
-                "ambiguous boundaries but physical bottleneck exceeds held "
-                "book width"
-            ),
-        )
-
     delta = left - right
     if abs(delta) <= epsilon:
         return AmbiguousStorageResolution(
@@ -998,7 +916,7 @@ def resolve_ambiguous_storage_space(
             tilted_side="left",
             selected_by_larger_boundary="left",
             reason=(
-                "physical bottleneck does not exceed held book width; "
+                "mandatory spacer; "
                 "selected larger left boundary tilt"
             ),
         )
@@ -1007,7 +925,7 @@ def resolve_ambiguous_storage_space(
         tilted_side="right",
         selected_by_larger_boundary="right",
         reason=(
-            "physical bottleneck does not exceed held book width; "
+            "mandatory spacer; "
             "selected larger right boundary tilt"
         ),
     )
@@ -1015,15 +933,19 @@ def resolve_ambiguous_storage_space(
 def classify_storage_space(
     result_metadata: dict[str, Any],
     *,
+    book_width_mm: float = TEST_BOOK_WIDTH_MM,
     vertical_tolerance_deg: float = VERTICAL_ANGLE_TOLERANCE_DEG,
     difference_threshold_deg: float = (
-        BOUNDARY_TILT_DIFFERENCE_THRESHOLD_DEG
+        STORAGE_SHAPE_TILT_DIFFERENCE_THRESHOLD_DEG
     ),
     minimum_width_px: float = MIN_SUPPORTED_SPACE_WIDTH_PX,
 ) -> StorageSpaceClassification:
     """Classify and fully resolve one selected space before capture choice."""
     # Local import avoids planner <-> analysis import cycle.
     from storage.analysis import estimate_rectangular_bottleneck_mm
+    held_book_width = finite_float(book_width_mm)
+    if held_book_width is None or held_book_width <= 0.0:
+        raise RuntimeError(f"book width must be finite and positive: {book_width_mm}")
     selected_space_id = result_metadata.get("selected_space_id")
     if selected_space_id is not None:
         selected_space_id = int(selected_space_id)
@@ -1055,13 +977,8 @@ def classify_storage_space(
         fatal_reasons.append("left_boundary_tilt_missing_or_nonfinite")
     if right_tilt is None:
         fatal_reasons.append("right_boundary_tilt_missing_or_nonfinite")
-    if book_bottom_side_width_px is None:
-        fatal_reasons.append("book_bottom_side_width_missing_or_nonfinite")
-    elif book_bottom_side_width_px < float(minimum_width_px):
-        fatal_reasons.append(
-            "book_bottom_side_width_below_minimum:"
-            f"{book_bottom_side_width_px:.1f}<{minimum_width_px:.1f}"
-        )
+    # Lower-edge width in pixels is diagnostic only. Do not reject based on
+    # a fixed pixel threshold; physical-width checks in mm run downstream.
 
     classification = "unsupported"
     tilted_side: str | None = None
@@ -1080,30 +997,31 @@ def classify_storage_space(
             difference_threshold_deg=difference_threshold_deg,
         )
         classification_source = "absolute_and_relative_boundary_tilts"
-        if classification == "ambiguous":
-            bottleneck_info = estimate_rectangular_bottleneck_mm(
-                result_metadata
-            )
-            fallback_bottleneck = float(
-                bottleneck_info["bottleneck_opening_mm"]
-            )
-            fallback_valid_row_count = int(
-                bottleneck_info["valid_row_count"]
-            )
-            resolution = resolve_ambiguous_storage_space(
-                left_tilt_deg=left_tilt,
-                right_tilt_deg=right_tilt,
-                bottleneck_opening_mm=fallback_bottleneck,
-                book_width_mm=TEST_BOOK_WIDTH_MM,
-            )
-            classification = resolution.classification
-            tilted_side = resolution.tilted_side
-            fallback_selected_side = resolution.selected_by_larger_boundary
-            classification_source = "ambiguous_physical_bottleneck_fallback"
-            if classification == "unsupported":
-                fatal_reasons.append(resolution.reason)
+        if classification in {"rectangular", "ambiguous"}:
+            original_classification = classification
+            delta = left_tilt - right_tilt
+            epsilon = float(AMBIGUOUS_TILT_EQUAL_EPSILON_DEG)
+            if not math.isfinite(epsilon) or epsilon < 0.0:
+                raise RuntimeError("invalid equal tilt epsilon")
+            if abs(delta) <= epsilon:
+                fatal_reasons.append("mandatory_spacer_side_undetermined_equal_tilts")
+                classification, tilted_side = "unsupported", None
             else:
-                diagnostic_reasons.append(resolution.reason)
+                tilted_side = "left" if delta > 0.0 else "right"
+                classification = f"triangular_{tilted_side}_tilted"
+                fallback_selected_side = tilted_side
+                classification_source = "mandatory_spacer_larger_boundary_tilt"
+                diagnostic_reasons.append(
+                    f"mandatory_spacer_from_{original_classification}"
+                )
+                # The existing tilt motion derives its Y/SP_ROT command from
+                # the recognized guide angle. Never invent a guide or use a
+                # contradictory direction merely to force a spacer motion.
+                if (image_guide_angle_deg is None
+                        or guide_side != tilted_side
+                        or (tilted_side == "left" and image_guide_angle_deg >= 90.0)
+                        or (tilted_side == "right" and image_guide_angle_deg <= 90.0)):
+                    fatal_reasons.append("mandatory_spacer_guide_direction_unreliable")
 
     if classification.startswith("triangular_"):
         if image_guide_angle_deg is None:
@@ -1165,6 +1083,8 @@ def evaluate_storage_capture_candidate(
     capture_index: int,
     result: tuple[float, np.ndarray, dict[str, Any]],
     capture_tcp_pose: Any,
+    book_width_mm: float = TEST_BOOK_WIDTH_MM,
+    enforce_upper_reach: bool = True,
 ) -> StorageCaptureCandidate:
     """Run existing classification and spacer planning without hardware motion."""
     # Local import avoids planner <-> analysis import cycle.
@@ -1177,7 +1097,12 @@ def evaluate_storage_capture_candidate(
         estimate_selected_space_row_widths_mm,
         evaluate_selected_space_vertical_width_check,
     )
+    held_book_width = finite_float(book_width_mm)
+    if held_book_width is None or held_book_width <= 0.0:
+        raise RuntimeError(f"book width must be finite and positive: {book_width_mm}")
     _, _, result_metadata = result
+    result_metadata["held_book_width_mm"] = held_book_width
+    result_metadata["held_book_width_source"] = "explicit_function_argument"
     shot_dir_value = result_metadata.get("shot_dir")
     shot_dir = None if shot_dir_value is None else str(shot_dir_value)
     pose = tuple(
@@ -1207,13 +1132,20 @@ def evaluate_storage_capture_candidate(
         result_metadata.update(
             upper_reach_check
         )
-
-        log_storage_space_upper_reach_check(
-            upper_reach_check,
-            label,
+        result_metadata["storage_space_upper_reach_enforced"] = bool(
+            enforce_upper_reach
         )
 
-        if not upper_reach_check[
+        if enforce_upper_reach:
+            log_storage_space_upper_reach_check(upper_reach_check, label)
+        elif not upper_reach_check["storage_space_upper_reach_valid"]:
+            print(
+                f"[ROC ARTIFICIAL MASK][{label}] upper-reach quality warning: "
+                f"{upper_reach_check['storage_space_upper_reach_reason']}; "
+                "continuing to physical geometry and motion-feasibility checks"
+            )
+
+        if enforce_upper_reach and not upper_reach_check[
             "storage_space_upper_reach_valid"
         ]:
             raise RuntimeError(
@@ -1222,7 +1154,8 @@ def evaluate_storage_capture_candidate(
             )
 
         decision = classify_storage_space(
-            result_metadata
+            result_metadata,
+            book_width_mm=held_book_width,
         )
         if not decision.supported:
             return StorageCaptureCandidate(
@@ -1251,21 +1184,88 @@ def evaluate_storage_capture_candidate(
                 result_metadata,
                 selected_space_width_info,
                 minimum_space_width_mm=physical_bottleneck_mm,
-                held_book_width_mm=TEST_BOOK_WIDTH_MM,
+                held_book_width_mm=held_book_width,
             )
         )
         result_metadata.update(physical_vertical_width_check)
-        if physical_vertical_width_check[
-            "bottom_narrowing_width_reject"
-        ]:
+
+        # PHASE 1: physical capacity check, independent of motion/classification.
+        # The widest physical row is compared with the held book thickness.
+        # Passing this check does NOT mean "insert without spacer".
+        maximum_opening_mm = finite_float(
+            selected_space_width_info["row_width_max_mm"]
+        )
+        if maximum_opening_mm is None or maximum_opening_mm < 0.0:
+            raise RuntimeError("invalid physical maximum opening")
+        space_available = maximum_opening_mm > held_book_width
+        result_metadata["storage_space_available_by_max_width"] = space_available
+        result_metadata["storage_space_max_opening_mm"] = maximum_opening_mm
+        print(
+            f"[STORAGE CAPACITY][{label}] "
+            f"G_max={maximum_opening_mm:.2f} mm, "
+            f"book={held_book_width:.2f} mm -> "
+            f"{'AVAILABLE' if space_available else 'NO_STORAGE_SPACE'}"
+        )
+        if not space_available:
+            spacer_plan = StorageSpacerPlan(
+                classification=decision.classification,
+                book_width_mm=held_book_width,
+                clearance_mm=STORAGE_CLEARANCE_MM,
+                required_opening_mm=held_book_width,
+                bottleneck_opening_mm=physical_bottleneck_mm,
+                required_additional_opening_mm=max(
+                    0.0, held_book_width - maximum_opening_mm
+                ),
+                spacer_required=False,
+                spacer_angle_magnitude_deg=None,
+                spacer_command_angle_deg=None,
+                feasible=False,
+                decision="no_storage_space",
+                reason=(
+                    "maximum physical opening does not exceed held-book width: "
+                    f"G_max={maximum_opening_mm:.2f} mm <= "
+                    f"book={held_book_width:.2f} mm"
+                ),
+                bottleneck_percentile=RECTANGULAR_BOTTLENECK_PERCENTILE,
+                valid_row_count=valid_physical_row_count,
+            )
+            print(f"[STORAGE CAPACITY][{label}] no_storage_space -> next capture")
+            return StorageCaptureCandidate(
+                label=label,
+                capture_index=capture_index,
+                result=result,
+                capture_tcp_pose=pose,
+                shot_dir=shot_dir,
+                decision=decision,
+                spacer_plan=spacer_plan,
+                selected_space_width_info=selected_space_width_info,
+                physical_bottleneck_mm=physical_bottleneck_mm,
+                selected_space_height_px=selected_space_height_px,
+                valid_physical_row_count=valid_physical_row_count,
+                physical_vertical_width_check=physical_vertical_width_check,
+            )
+
+        # All usable candidates must use a left/right spacer motion,
+        # regardless of the physical minimum opening.
+        result_metadata["storage_direct_insert_minimum_ok"] = False
+        result_metadata["storage_direct_insert_disabled"] = True
+        print(f"[STORAGE MOTION MODE][{label}] mandatory spacer; direct insert disabled")
+
+        if physical_vertical_width_check["bottom_narrowing_width_reject"]:
             raise RuntimeError(
                 "physical-bottom-narrowing space bottleneck is smaller than "
                 "held book width: "
                 f"{physical_bottleneck_mm:.6f}<"
-                f"{TEST_BOOK_WIDTH_MM:.6f} mm"
+                f"{held_book_width:.6f} mm"
             )
 
         if decision.classification.startswith("triangular_"):
+            tilt_mode = (
+                "right_book_tilt"
+                if decision.classification == "triangular_left_tilted"
+                else "left_book_tilt"
+            )
+            print(f"[STORAGE MOTION MODE][{label}] {tilt_mode} -> keep tilted spacer plan")
             try:
                 spacer_opening_info = estimate_contact_height_opening_mm(
                     result_metadata
@@ -1310,55 +1310,11 @@ def evaluate_storage_capture_candidate(
             )
             spacer_plan = plan_storage_spacer(
                 classification=decision.classification,
+                book_width_mm=held_book_width,
                 triangular_boundary_tilt_deg=triangular_boundary_tilt_deg,
                 triangular_max_space_width_mm=float(
                     selected_space_width_info["row_width_max_mm"]
                 ),
-            )
-        elif decision.classification == "rectangular":
-            rectangular_bottleneck_info = {
-                **selected_space_width_info,
-                "bottleneck_opening_mm": physical_bottleneck_mm,
-                "bottleneck_percentile": float(
-                    RECTANGULAR_BOTTLENECK_PERCENTILE
-                ),
-            }
-            spacer_plan = plan_storage_spacer(
-                classification=decision.classification,
-                rectangular_bottleneck_mm=physical_bottleneck_mm,
-                rectangular_valid_row_count=valid_physical_row_count,
-            )
-        elif decision.classification == "direct_insert":
-            if (
-                decision.ambiguous_bottleneck_opening_mm is None
-                or decision.ambiguous_bottleneck_valid_row_count is None
-            ):
-                raise RuntimeError(
-                    "direct insert is missing ambiguous bottleneck metadata"
-                )
-            if not math.isclose(
-                physical_bottleneck_mm,
-                decision.ambiguous_bottleneck_opening_mm,
-                rel_tol=0.0,
-                abs_tol=1.0e-9,
-            ):
-                raise RuntimeError(
-                    "direct-insert bottleneck changed between classification "
-                    "and planning: "
-                    f"{decision.ambiguous_bottleneck_opening_mm:.9f} vs "
-                    f"{physical_bottleneck_mm:.9f} mm"
-                )
-            rectangular_bottleneck_info = {
-                **selected_space_width_info,
-                "bottleneck_opening_mm": physical_bottleneck_mm,
-                "bottleneck_percentile": float(
-                    RECTANGULAR_BOTTLENECK_PERCENTILE
-                ),
-            }
-            spacer_plan = plan_storage_spacer(
-                classification=decision.classification,
-                direct_insert_bottleneck_mm=physical_bottleneck_mm,
-                direct_insert_valid_row_count=valid_physical_row_count,
             )
         else:
             raise RuntimeError(
@@ -1386,10 +1342,87 @@ def evaluate_storage_capture_candidate(
         planning_error=planning_error,
     )
 
+# 嶋崎改良 開始：実際にBookendと隣接する候補だけ優先度を下げる
+def _storage_capture_bookend_status(candidate: StorageCaptureCandidate) -> str:
+    """Return bookend_adjacent, non_bookend, or unknown for the selected gap."""
+    if candidate.result is None:
+        return "unknown"
+    metadata = candidate.result[2]
+    recognition = metadata.get("_storage_recognition_result")
+    if recognition is None:
+        return "unknown"
+
+    selected_id = metadata.get("selected_space_id")
+    selected_space = getattr(recognition, "selected_space", None)
+    if selected_id is None or not isinstance(selected_space, dict):
+        return "unknown"
+    if selected_space.get("space_id") != selected_id:
+        return "unknown"
+
+    pair_id = selected_space.get("obstacle_pair_id")
+    if pair_id is None:
+        return "unknown"
+
+    roi_details = getattr(recognition, "roi_determination", {}) or {}
+    for pair in getattr(recognition, "obstacle_pairs", ()) or ():
+        if pair.get("pair_id") != pair_id:
+            continue
+
+        statuses = []
+        for obstacle_type in (
+            pair.get("left_obstacle_type"),
+            pair.get("right_obstacle_type"),
+        ):
+            if obstacle_type == "book_spine":
+                statuses.append(False)
+                continue
+
+            if obstacle_type == "roi_left_boundary":
+                side = "left"
+            elif obstacle_type == "roi_right_boundary":
+                side = "right"
+            else:
+                statuses.append(None)
+                continue
+
+            # ROIの仮想境界とBookendを区別する。
+            # Bookendが存在する側に隣接する候補だけを低優先とする。
+            attr = f"{side}_book_end"
+            if not hasattr(recognition, attr):
+                statuses.append(None)
+                continue
+
+            bookend = getattr(recognition, attr)
+            if bookend is None:
+                # Bookendなしの画像端・把持書籍マージン端は低優先にしない。
+                statuses.append(False)
+                continue
+
+            # Bookend検出後でも、明示的に画像端へフォールバックして
+            # Bookend由来の境界を使っていない場合は隣接とみなさない。
+            if (
+                roi_details.get(f"{side}_image_boundary") is not None
+                and roi_details.get(f"{side}_book_end_x_boundary") is None
+            ):
+                statuses.append(False)
+            else:
+                statuses.append(True)
+
+        if any(value is True for value in statuses):
+            return "bookend_adjacent"
+        if all(value is False for value in statuses):
+            return "non_bookend"
+        return "unknown"
+
+    # 隣接関係が確認できない候補をBookend隣接とは断定しない。
+    return "unknown"
+# 嶋崎改良 終了
+
+
 def select_best_storage_capture(
     candidates: list[StorageCaptureCandidate],
 ) -> tuple[StorageCaptureCandidate, str]:
-    """Choose a usable view by physical width, coverage, then stable order."""
+    """Prefer gaps not adjacent to Bookend, then width, height and stable order."""
     usable = sorted(
         (candidate for candidate in candidates if candidate.usable),
         key=lambda candidate: candidate.capture_index,
@@ -1407,28 +1440,86 @@ def select_best_storage_capture(
             f"{details}\n"
             "no usable capture result"
         )
+
+    # 嶋崎改良 開始：1st/2nd/3rdを含む全候補を対象にする
+    # 1. Bookendに隣接することが確認できた候補だけ低優先にする。
+    #    Bookend隣接しか収納可能な候補がないときは従来通り採用可能。
+    #    画像端・把持書籍マージン端は通常候補として比較する。
+    statuses = [
+        (candidate, _storage_capture_bookend_status(candidate))
+        for candidate in usable
+    ]
+    preferred = [
+        candidate for candidate, status in statuses
+        if status != "bookend_adjacent"
+    ]
+    pool = preferred if preferred else usable
+    bookend_priority = bool(preferred and len(preferred) < len(usable))
+
+    for candidate, status in statuses:
+        print(
+            f"[STORAGE BOOKEND PRIORITY] capture={candidate.label}, "
+            f"status={status}, considered="
+            f"{any(candidate is item for item in pool)}"
+        )
+
     if len(usable) == 1:
         return usable[0], "only usable capture"
+    if len(pool) == 1:
+        return pool[0], "non-Bookend-adjacent space preferred"
 
-    first, second = usable[0], usable[1]
-    assert first.physical_bottleneck_mm is not None
-    assert second.physical_bottleneck_mm is not None
-    width_delta = (
-        second.physical_bottleneck_mm - first.physical_bottleneck_mm
+    def reason(text: str) -> str:
+        return (
+            f"non-Bookend-adjacent space preferred; {text}"
+            if bookend_priority else text
+        )
+
+    # 2. 全対象の最大物理ボトルネックを基準にする。
+    #    許容差以内の候補は幅が同等とみなす（従来の許容差を流用）。
+    #    ペアごとの逐次比較ではなく、最大値基準なので順序に依存しない。
+    widths = []
+    for candidate in pool:
+        width = finite_float(candidate.physical_bottleneck_mm)
+        if width is None:
+            raise RuntimeError(
+                f"usable capture has invalid physical bottleneck: {candidate.label}"
+            )
+        widths.append((candidate, width))
+
+    tolerance = finite_float(TWO_VIEW_BOTTLENECK_TIE_TOLERANCE_MM)
+    if tolerance is None or tolerance < 0.0:
+        raise RuntimeError("invalid bottleneck tie tolerance")
+    max_width = max(width for _, width in widths)
+    width_tied = [
+        candidate for candidate, width in widths
+        if max_width - width <= tolerance
+    ]
+    if len(width_tied) == 1:
+        return width_tied[0], reason("larger physical bottleneck")
+
+    # 3. 幅が同等なら収納スペースの高さが大きい候補を優先。
+    max_height = max(candidate.selected_space_height_px for candidate in width_tied)
+    height_tied = [
+        candidate for candidate in width_tied
+        if candidate.selected_space_height_px == max_height
+    ]
+    if len(height_tied) == 1:
+        return height_tied[0], reason("larger selected-space mask height")
+
+    # 4. 高さも同等なら、有効物理幅計測行数が多い候補を優先。
+    max_rows = max(candidate.valid_physical_row_count for candidate in height_tied)
+    rows_tied = [
+        candidate for candidate in height_tied
+        if candidate.valid_physical_row_count == max_rows
+    ]
+    if len(rows_tied) == 1:
+        return rows_tied[0], reason("more valid physical rows")
+
+    # 5. 全条件が同じなら従来通り撮影順の早い候補を選ぶ。
+    return min(rows_tied, key=lambda candidate: candidate.capture_index), reason(
+        "deterministic first-capture tie-break"
     )
-    if abs(width_delta) > TWO_VIEW_BOTTLENECK_TIE_TOLERANCE_MM:
-        if width_delta > 0.0:
-            return second, "larger physical bottleneck"
-        return first, "larger physical bottleneck"
-    if second.selected_space_height_px != first.selected_space_height_px:
-        if second.selected_space_height_px > first.selected_space_height_px:
-            return second, "larger selected-space mask height"
-        return first, "larger selected-space mask height"
-    if second.valid_physical_row_count != first.valid_physical_row_count:
-        if second.valid_physical_row_count > first.valid_physical_row_count:
-            return second, "more valid physical rows"
-        return first, "more valid physical rows"
-    return first, "deterministic first-capture tie-break"
+    # 嶋崎改良 終了
 
 
 def validate_storage_0911_depth_constants() -> None:
@@ -1563,8 +1654,6 @@ def build_storage_0911_depth_plan(
 def apply_tilted_reach_y_correction(
     reach_target_robot_mm: Any,
     classification: str,
-    *,
-    correction_mm: float = TILTED_REACH_Y_CORRECTION_MM,
 ) -> np.ndarray:
     """傾斜した隣接書籍から離れる方向へYを補正する。"""
 
@@ -1583,7 +1672,7 @@ def apply_tilted_reach_y_correction(
 
     elif classification == "triangular_right_tilted":
         # 実世界の左側の本が傾斜 → 右（-Y）へ逃がす
-        correction = float(correction_mm)
+        correction = float(LEFT_TILTED_REACH_RIGHT_OFFSET_MM)
         target[1] -= correction
 
     else:

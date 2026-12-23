@@ -289,7 +289,7 @@ if __name__ == '__main__':
             calib_width_collect(dxl)
             grasp(dxl)
         else:
-            open_until_width(dxl, 25)
+            open_until_width(dxl, 20)
             input()
             grasp(dxl)
 

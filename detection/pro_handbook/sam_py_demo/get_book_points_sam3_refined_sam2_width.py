@@ -59,18 +59,33 @@ def run_capture_and_pca_offline_sam3_refined_sam2_width(
     depth_merge_tolerance_raw=30,
     mask_width_mode=DEFAULT_MASK_PCA_WIDTH_MODE,
     selected_mask_override=None,
+    target_height_m=0.075,
+    depth_processing_mode="legacy",
+    depth_quality_session=None,
+    ocr_threshold=40,
 ):
     """Run current refine-only recognition, replacing only its returned width."""
     shot_dir = Path(shot_dir).expanduser().resolve()
+    from .modules.measured_depth import validate_mode, clean_depth, DepthQualityError
+    validate_mode(depth_processing_mode)
+    quality_kwargs = {}
+    if depth_processing_mode == "measured_only":
+        if depth_quality_session is None:
+            raise DepthQualityError("measured_only requires a verified camera quality session")
+        quality_kwargs = dict(depth_processing_mode=depth_processing_mode,
+                              depth_quality_session=depth_quality_session)
     base = run_capture_and_pca_offline_sam3_refined_median_depth(
         query,
         shot_dir,
         sam_device=sam_device,
-        mode="refine_only",
+        mode="refine_only",  #"refine_and_median_flatten",
         intr=intr,
         depth_scale=depth_scale,
         depth_merge_tolerance_raw=depth_merge_tolerance_raw,
         selected_mask_override=selected_mask_override,
+        target_height_m=target_height_m,
+        ocr_threshold=ocr_threshold,
+        **quality_kwargs,
     )
 
     mask_path = shot_dir / "selected_mask_refined.png"
@@ -82,10 +97,14 @@ def run_capture_and_pca_offline_sam3_refined_sam2_width(
     if mask is None or rgb is None:
         raise FileNotFoundError("refined mask or RGB output is missing")
     depth = np.load(
-        shot_dir / "refine_only_median_depth_filter_depth_masked.npy",
+        shot_dir / "refine_only_median_depth_filter_depth_masked.npy",#"target_mask_depth_flattened.npy",
         allow_pickle=False,
     )
     points = _read_ply_xyz(pca_path)
+    if depth_processing_mode == "measured_only":
+        checked, _, _ = clean_depth(depth, depth_scale, depth_quality_session.config)
+        if not np.array_equal(checked, depth):
+            raise DepthQualityError("invalid depth reached width calculation")
     camera = _load_json(shot_dir / "camera_params.json")
     refinement = _load_json(shot_dir / "mask_refinement_result.json")
     # OCR geometry remains available for mask refinement and diagnostics, but
@@ -164,6 +183,9 @@ def run_capture_and_pca_offline_sam3_refined_sam2_width(
         != result["invariance"]["pca_pointcloud_sha256_after_width"]
     ):
         raise RuntimeError("width calculation modified a protected recognition artifact")
+    if depth_processing_mode == "measured_only":
+        depth_quality_session.complete(result)
+        result.update(success=True, depth_processing_mode=depth_processing_mode)
     _save_json(shot_dir / "sam3_refined_sam2_width_result.json", result)
     _save_json(shot_dir / "offline_recognition_result.json", result)
     return result
@@ -175,8 +197,14 @@ def run_capture_and_pca_sam3_refined_sam2_width(
     *,
     shot_dir=None,
     mask_width_mode=DEFAULT_MASK_PCA_WIDTH_MODE,
+    target_height_m=0.075, 
+    depth_processing_mode="legacy",
+    depth_quality_config=None,
+    ocr_threshold=40,
 ):
     """Live-compatible API; capture once, then run the offline width-only path."""
+    from .modules.measured_depth import validate_mode, MeasuredDepthSession
+    validate_mode(depth_processing_mode)
     if shot_dir is None:
         stem = datetime.now().astimezone().strftime(
             "%Y%m%d_%H%M%S_live_sam3_refined_sam2_width"
@@ -184,6 +212,19 @@ def run_capture_and_pca_sam3_refined_sam2_width(
         shot_dir = CAPTURES_DIR / stem
     shot_dir = Path(shot_dir).expanduser().resolve()
     shot_dir.mkdir(parents=True, exist_ok=False)
+    if depth_processing_mode == "measured_only":
+        with MeasuredDepthSession(shot_dir, config=depth_quality_config) as session:
+            _, _, intr, depth_scale = session.prepare_reference()
+            result = run_capture_and_pca_offline_sam3_refined_sam2_width(
+                query, shot_dir, sam_device=sam_device, intr=intr,
+                depth_scale=depth_scale, mask_width_mode=mask_width_mode,
+                target_height_m=target_height_m,
+                depth_processing_mode=depth_processing_mode,
+                depth_quality_session=session,
+                ocr_threshold=ocr_threshold,
+            )
+        return (float(result["roll_rad"]), np.asarray(result["point_3d"], dtype=float),
+                float(result["pred_book_width_mm"]), shot_dir)
     _, _, intr, depth_scale, _ = (
         stable.capture_rgbd_once_no_mask_merge_no_side_filter(shot_dir)
     )
@@ -199,6 +240,8 @@ def run_capture_and_pca_sam3_refined_sam2_width(
         depth_scale=depth_scale,
         mask_width_mode=mask_width_mode,
         selected_mask_override=selected_mask_override,
+        target_height_m=target_height_m, 
+        ocr_threshold=ocr_threshold,
     )
     if roc_live.active("retrieval"):
         roc_live.set_retrieval_result_context(shot_dir)

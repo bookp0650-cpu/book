@@ -1,0 +1,373 @@
+[
+  {
+    "book_name": "坂本竜馬",
+    "display_name": "小学館",
+    "SPEC_1": "小井土繁",
+    "ISBN_number": "9784092304116",
+    "bookshelf_ID": "1-3-1-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "バルバラ異界",
+    "display_name": "小学館",
+    "SPEC_1": "萩尾望都",
+    "SPEC_2": "4",
+    "ISBN_number": "9784091670441",
+    "bookshelf_ID": "1-3-1-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ヤマトナデシコ七変化",
+    "display_name": "講談社",
+    "SPEC_1": "はやかわともこ",
+    "SPEC_2": "4",
+    "ISBN_number": "9784063412611",
+    "bookshelf_ID": "1-3-1-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "GTO",
+    "display_name": "講談社",
+    "SPEC_1": "藤沢とおる",
+    "SPEC_2": "11",
+    "ISBN_number": "9784063126884",
+    "bookshelf_ID": "1-3-1-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "H2",
+    "display_name": "小学館",
+    "SPEC_1": "あだち充",
+    "SPEC_2": "8",
+    "ISBN_number": "9784091231581",
+    "bookshelf_ID": "1-3-1-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "陰謀のK-",
+    "display_name": "講談社文庫",
+    "SPEC_1": "PosnerGerald L",
+    "SPEC_2": "7",
+    "ISBN_number": "9784061852426",
+    "bookshelf_ID": "1-3-1-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "GIANT KILLING",
+    "display_name": "講談社",
+    "SPEC_1": "ツジトモ",
+    "SPEC_2": "40",
+    "ISBN_number": "9784063885958",
+    "bookshelf_ID": "1-3-1-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "東京少年少女",
+    "display_name": "小学館",
+    "SPEC_1": "相原実貴",
+    "SPEC_2": "1",
+    "ISBN_number": "9784091317551",
+    "bookshelf_ID": "1-3-1-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "One piece",
+    "display_name": "集英社",
+    "SPEC_1": "尾田栄一郎",
+    "SPEC_2": "57",
+    "ISBN_number": "9784088700106",
+    "bookshelf_ID": "1-3-1-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ヒカルの碁",
+    "display_name": "集英社",
+    "SPEC_1": "小畑健",
+    "SPEC_2": "16",
+    "ISBN_number": "9784088732329",
+    "bookshelf_ID": "1-3-1-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "GTO",
+    "display_name": "講談社",
+    "SPEC_1": "藤沢とおる",
+    "SPEC_2": "6",
+    "ISBN_number": "9784063125382",
+    "bookshelf_ID": "1-3-1-3",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ダウト!!",
+    "display_name": "小学館",
+    "SPEC_1": "和泉かねよし",
+    "SPEC_2": "3",
+    "ISBN_number": "9784091372710",
+    "bookshelf_ID": "1-3-1-3",
+    "book_width": "14"
+  },
+  {
+    "book_name": "僕等がいた",
+    "display_name": "小学館",
+    "SPEC_1": "小畑友紀",
+    "SPEC_2": "15",
+    "ISBN_number": "9784091337986",
+    "bookshelf_ID": "1-3-1-3",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ドラゴンボール",
+    "display_name": "集英社",
+    "SPEC_1": "鳥山明",
+    "SPEC_2": "7",
+    "ISBN_number": "9784088518374",
+    "bookshelf_ID": "1-3-1-3",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ブラッディ✝メアリー",
+    "display_name": "KADOKAWA",
+    "SPEC_1": "サマミヤアカザ",
+    "SPEC_2": "3",
+    "ISBN_number": "9784041022153",
+    "bookshelf_ID": "1-3-1-3",
+    "book_width": "14"
+  },
+  {
+    "book_name": "のび太のひみつ道具博物館",
+    "display_name": "小学館",
+    "SPEC_1": "藤子不二雄F",
+    "ISBN_number": "9784091416872",
+    "bookshelf_ID": "1-3-1-3",
+    "book_width": "14"
+  },
+  {
+    "book_name": "萩尾望都作品集",
+    "display_name": "小学館",
+    "SPEC_1": "萩尾望都",
+    "SPEC_2": "10",
+    "ISBN_number": "9784091780300",
+    "bookshelf_ID": "1-3-1-3",
+    "book_width": "14"
+  },
+  {
+    "book_name": "マージナル",
+    "display_name": "小学館",
+    "SPEC_1": "萩尾望都",
+    "SPEC_2": "1",
+    "ISBN_number": "9784091780416",
+    "bookshelf_ID": "1-3-1-3",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ヤマトナデシコ七変化",
+    "display_name": "講談社",
+    "SPEC_1": "はやかわともこ",
+    "SPEC_2": "3",
+    "ISBN_number": "9784063412420",
+    "bookshelf_ID": "1-3-1-3",
+    "book_width": "14"
+  },
+  {
+    "book_name": "xxxHolic",
+    "display_name": "講談社",
+    "SPEC_1": "CLAMP",
+    "SPEC_2": "11",
+    "ISBN_number": "9784063722826",
+    "bookshelf_ID": "1-3-1-3",
+    "book_width": "14"
+  },
+  {
+    "book_name": "おおきく振りかぶって. v",
+    "display_name": "講談社",
+    "SPEC_1": "ひぐちアサ",
+    "SPEC_2": "11",
+    "ISBN_number": "9784063145250",
+    "bookshelf_ID": "1-3-1-4",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ブラッディ✝メアリー",
+    "display_name": "KADOKAWA",
+    "SPEC_1": "サマミヤアカザ",
+    "SPEC_2": "2",
+    "ISBN_number": "9784041016718",
+    "bookshelf_ID": "1-3-1-4",
+    "book_width": "14"
+  },
+  {
+    "book_name": "xxxHolic",
+    "display_name": "講談社",
+    "SPEC_1": "CLAMP",
+    "SPEC_2": "9",
+    "ISBN_number": "9784063721683",
+    "bookshelf_ID": "1-3-1-4",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ドラゴンボール",
+    "display_name": "集英社",
+    "SPEC_1": "鳥山明",
+    "SPEC_2": "25",
+    "ISBN_number": "9784088514154",
+    "bookshelf_ID": "1-3-1-4",
+    "book_width": "14"
+  },
+  {
+    "book_name": "バルバラ異界",
+    "display_name": "小学館",
+    "SPEC_1": "萩尾望都",
+    "SPEC_2": "3",
+    "ISBN_number": "9784091670434",
+    "bookshelf_ID": "1-3-1-4",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ダウト!!",
+    "display_name": "小学館",
+    "SPEC_1": "和泉かねよし",
+    "SPEC_2": "4",
+    "ISBN_number": "9784091372727",
+    "bookshelf_ID": "1-3-1-4",
+    "book_width": "14"
+  },
+  {
+    "book_name": "アオハライド",
+    "display_name": "集英社",
+    "SPEC_1": "咲坂伊緒",
+    "SPEC_2": "11",
+    "ISBN_number": "9784088452562",
+    "bookshelf_ID": "1-3-1-4",
+    "book_width": "14"
+  },
+  {
+    "book_name": "なみだうさぎ",
+    "display_name": "小学館",
+    "SPEC_1": "水瀬藍",
+    "SPEC_2": "6",
+    "ISBN_number": "9784091338341",
+    "bookshelf_ID": "1-3-1-4",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ハチミツにはつこい",
+    "display_name": "小学館",
+    "SPEC_1": "水瀬藍",
+    "SPEC_2": "8",
+    "ISBN_number": "9784091360342",
+    "bookshelf_ID": "1-3-1-4",
+    "book_width": "14"
+  },
+  {
+    "book_name": "名探偵コナンから紅の恋歌",
+    "display_name": "小学館ジュニア文庫",
+    "SPEC_1": "青山剛昌1963- 大倉崇裕1968- 水稀しま",
+    "ISBN_number": "9784092311619",
+    "bookshelf_ID": "1-3-1-4",
+    "book_width": "14"
+  },
+  {
+    "book_name": "おおきく振りかぶって. v",
+    "display_name": "講談社",
+    "SPEC_1": "ひぐちアサ",
+    "SPEC_2": "6",
+    "ISBN_number": "9784063144086",
+    "bookshelf_ID": "1-3-1-5",
+    "book_width": "14"
+  },
+  {
+    "book_name": "デトロイト・メタル・シティ",
+    "display_name": "白泉社",
+    "SPEC_1": "若杉公徳",
+    "SPEC_2": "3",
+    "ISBN_number": "9784592143536",
+    "bookshelf_ID": "1-3-1-5",
+    "book_width": "14"
+  },
+  {
+    "book_name": "xxxHolic",
+    "display_name": "講談社",
+    "SPEC_1": "CLAMP",
+    "SPEC_2": "3",
+    "ISBN_number": "9784063348415",
+    "bookshelf_ID": "1-3-1-5",
+    "book_width": "14"
+  },
+  {
+    "book_name": "春日坂高校漫画研究部. 第1号",
+    "display_name": "角川ビーンズ文庫",
+    "SPEC_1": "あずまの章",
+    "ISBN_number": "9784041011034",
+    "bookshelf_ID": "1-3-1-5",
+    "book_width": "14"
+  },
+  {
+    "book_name": "Black Jack",
+    "display_name": "秋田文庫",
+    "SPEC_1": "手塚治虫",
+    "SPEC_2": "6",
+    "ISBN_number": "9784253169868",
+    "bookshelf_ID": "1-3-1-5",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ドラゴンボール",
+    "display_name": "集英社",
+    "SPEC_1": "鳥山明",
+    "SPEC_2": "28",
+    "ISBN_number": "9784088514185",
+    "bookshelf_ID": "1-3-1-5",
+    "book_width": "14"
+  },
+  {
+    "book_name": "バルバラ異界",
+    "display_name": "小学館",
+    "SPEC_1": "萩尾望都",
+    "SPEC_2": "2",
+    "ISBN_number": "9784091670427",
+    "bookshelf_ID": "1-3-1-5",
+    "book_width": "14"
+  },
+  {
+    "book_name": "吸血病院へ行こう!",
+    "display_name": "集英社",
+    "SPEC_1": "藤田まぐろ",
+    "ISBN_number": "9784088538372",
+    "bookshelf_ID": "1-3-1-5",
+    "book_width": "14"
+  },
+  {
+    "book_name": "僕たちは、この海で出会った",
+    "display_name": "講談社X文庫. Teen's heart 珊瑚物語 ; 1",
+    "SPEC_1": "小林深雪",
+    "ISBN_number": "9784061993426",
+    "bookshelf_ID": "1-3-1-5",
+    "book_width": "14"
+  },
+  {
+    "book_name": "十津川警部長野新幹線の奇妙な犯罪",
+    "display_name": "講談社文庫",
+    "SPEC_1": "西村京太郎",
+    "ISBN_number": "9784062934961",
+    "bookshelf_ID": "1-3-1-5",
+    "book_width": "14"
+  },
+  {
+    "book_name": "高校デビュー",
+    "display_name": "集英社",
+    "SPEC_1": "河原和音",
+    "SPEC_2": "2",
+    "ISBN_number": "9784088477657",
+    "bookshelf_ID": "1-3-1-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "One piece",
+    "display_name": "集英社",
+    "SPEC_1": "尾田栄一郎",
+    "SPEC_2": "61",
+    "ISBN_number": "9784088701752",
+    "bookshelf_ID": "1-3-1-1",
+    "book_width": "14"
+  }
+]

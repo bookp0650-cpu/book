@@ -7,7 +7,7 @@ import threading
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 import cv2
 import numpy as np
@@ -131,6 +131,8 @@ class RealSensePersistentSession:
         *,
         depth_filter: Callable,
         save_capture_artifacts: bool = True,
+        capture_context: dict[str, Any] | None = None,
+        require_stale_queue_drained: bool = False,
     ) -> tuple[np.ndarray, np.ndarray, object, float, dict]:
         """Save one post-request aligned RGB-D pair without stopping."""
         with self._lock:
@@ -168,13 +170,27 @@ class RealSensePersistentSession:
             )
 
             stale_frame_count = 0
+            stale_queue_empty_before_wait = False
             while (
                 stale_frame_count < self.max_stale_frames_to_drain
             ):
                 pending_frames = self._pipeline.poll_for_frames()
                 if not pending_frames:
+                    stale_queue_empty_before_wait = True
                     break
                 stale_frame_count += 1
+
+            if (
+                require_stale_queue_drained
+                and not stale_queue_empty_before_wait
+            ):
+                pending_frames = self._pipeline.poll_for_frames()
+                if pending_frames:
+                    raise RuntimeError(
+                        "RealSense stale-frame drain limit reached before the "
+                        "queue became empty; refusing capture"
+                    )
+                stale_queue_empty_before_wait = True
 
             frames = self._pipeline.wait_for_frames()
             aligned = self._align.process(frames)
@@ -297,6 +313,16 @@ class RealSensePersistentSession:
                     "pipeline_kept_active": True,
                 },
             }
+            if capture_context is not None or require_stale_queue_drained:
+                metadata.update({
+                    "stale_queue_empty_before_wait": (
+                        stale_queue_empty_before_wait
+                    ),
+                    "require_stale_queue_drained": bool(
+                        require_stale_queue_drained
+                    ),
+                    "capture_context": dict(capture_context or {}),
+                })
             if save_capture_artifacts:
                 _write_json(
                     shot_dir / "realsense_capture_metadata.json",

@@ -1,0 +1,40 @@
+[
+  {
+    "measurement_id": 1,
+    "timestamp": "2026-12-04T20:05:09.226+09:00",
+    "mode": "normal",
+    "pose_label": "auto_20261204_200509_1bc5c576",
+    "input_mm": 20.0,
+    "current_A": 0.9284,
+    "current_B": -8.7664,
+    "corrected_width_mm": 30.984920292977165,
+    "calculation_start_steps": 3452,
+    "start_steps": 3452,
+    "increment_steps": 5947,
+    "unclipped_target_steps": 9399,
+    "target_steps": 9399,
+    "clipped": false,
+    "gravity": false,
+    "send_attempt_target_steps": 9399,
+    "sent_target_steps": 9399,
+    "send_status": "sdk_returned",
+    "arrival_steps": 9397,
+    "arrival_velocity_raw": 0,
+    "arrival_status": "reached_and_stopped",
+    "measured_mm": null,
+    "signed_error_mm": null,
+    "absolute_error_mm": null,
+    "w_hat_mm": 30.970741663849935,
+    "reference_start_steps": 3452,
+    "start_action": "current_position",
+    "conditions_confirmed": true,
+    "close_status": "reached_and_stopped",
+    "close_position_steps": 3467,
+    "status": "measurement_skipped",
+    "exclusion_reasons": [
+      "measurement_incomplete",
+      "missing_measurement"
+    ],
+    "error": null
+  }
+]

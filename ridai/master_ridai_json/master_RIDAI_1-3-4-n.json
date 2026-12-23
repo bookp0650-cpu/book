@@ -1,0 +1,429 @@
+[
+  {
+    "book_name": "織田シナモン信長",
+    "display_name": "徳間書店",
+    "SPEC_1": "目黒川うな",
+    "SPEC_2": "6",
+    "ISBN_number": "9784199805851",
+    "bookshelf_ID": "1-3-4-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "サバゲっぱなし",
+    "display_name": "小学館",
+    "SPEC_1": "坂崎ふれでぃ",
+    "SPEC_2": "5",
+    "ISBN_number": "9784091575715",
+    "bookshelf_ID": "1-3-4-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "処方箋のないクリニック",
+    "display_name": "小学館文庫",
+    "SPEC_1": "仙川環",
+    "ISBN_number": "9784094072914",
+    "bookshelf_ID": "1-3-4-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "緋色の欠片. 1の章",
+    "display_name": "ビーズログ文庫",
+    "SPEC_1": "水澤なな 藤澤経清",
+    "ISBN_number": "9784757735842",
+    "bookshelf_ID": "1-3-4-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ラストイニング",
+    "display_name": "小学館",
+    "SPEC_1": "中原裕",
+    "SPEC_2": "16",
+    "ISBN_number": "9784091817082",
+    "bookshelf_ID": "1-3-4-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "体制維新-大阪都",
+    "display_name": "文春新書",
+    "SPEC_1": "橋下徹1969- 堺屋太一",
+    "ISBN_number": "9784166608270",
+    "bookshelf_ID": "1-3-4-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "冬の光",
+    "display_name": "文春文庫",
+    "SPEC_1": "篠田節子",
+    "ISBN_number": "9784167912376",
+    "bookshelf_ID": "1-3-4-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "房総の列車が停まった日",
+    "display_name": "角川文庫",
+    "SPEC_1": "西村京太郎",
+    "ISBN_number": "9784041070154",
+    "bookshelf_ID": "1-3-4-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ドラゴンボール",
+    "display_name": "集英社",
+    "SPEC_1": "鳥山明",
+    "SPEC_2": "6",
+    "ISBN_number": "9784088518367",
+    "bookshelf_ID": "1-3-4-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "秋霜",
+    "display_name": "祥伝社文庫",
+    "SPEC_1": "葉室麟",
+    "ISBN_number": "9784396345143",
+    "bookshelf_ID": "1-3-4-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "僕がモンスターになった日",
+    "display_name": "角川ビーンズ文庫",
+    "SPEC_1": "時田とおる",
+    "SPEC_2": "2",
+    "ISBN_number": "9784041061145",
+    "bookshelf_ID": "1-3-4-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "あなたの夢かなえます!",
+    "display_name": "講談社X文庫. Teen's heart",
+    "SPEC_1": "小林深雪",
+    "ISBN_number": "9784061997417",
+    "bookshelf_ID": "1-3-4-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ぼくらの魔女戦記",
+    "display_name": "角川文庫",
+    "SPEC_1": "宗田理",
+    "SPEC_2": "1",
+    "ISBN_number": "9784041602515",
+    "bookshelf_ID": "1-3-4-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "Tugumi",
+    "display_name": "中公文庫",
+    "SPEC_1": "吉本ばなな",
+    "ISBN_number": "9784122018839",
+    "bookshelf_ID": "1-3-4-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "親鸞",
+    "display_name": "吉川英治歴史時代文庫",
+    "SPEC_1": "吉川英治",
+    "SPEC_2": "3",
+    "ISBN_number": "9784061965133",
+    "bookshelf_ID": "1-3-4-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "刷ったもんだ!",
+    "display_name": "講談社",
+    "SPEC_1": "染谷みのる",
+    "SPEC_2": "03",
+    "ISBN_number": "9784065225721",
+    "bookshelf_ID": "1-3-4-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ドラゴンボール",
+    "display_name": "集英社",
+    "SPEC_1": "鳥山明",
+    "SPEC_2": "20",
+    "ISBN_number": "9784088516172",
+    "bookshelf_ID": "1-3-4-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "One piece",
+    "display_name": "集英社",
+    "SPEC_1": "尾田栄一郎",
+    "SPEC_2": "45",
+    "ISBN_number": "9784088743141",
+    "bookshelf_ID": "1-3-4-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "薄桜鬼黎明録",
+    "display_name": "[B's-LOG文庫]",
+    "SPEC_1": "矢島さら",
+    "SPEC_2": "1",
+    "ISBN_number": "9784047284289",
+    "bookshelf_ID": "1-3-4-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "Black Jack",
+    "display_name": "秋田文庫",
+    "SPEC_1": "手塚治虫",
+    "SPEC_2": "2",
+    "ISBN_number": "9784253169820",
+    "bookshelf_ID": "1-3-4-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "シャーマンキング",
+    "display_name": "集英社",
+    "SPEC_1": "武井宏之",
+    "SPEC_2": "31",
+    "ISBN_number": "9784088736594",
+    "bookshelf_ID": "1-3-4-3",
+    "book_width": "14"
+  },
+  {
+    "book_name": "武蔵坊弁慶",
+    "display_name": "講談社文庫",
+    "SPEC_1": "富田常雄",
+    "SPEC_2": "5",
+    "ISBN_number": "9784061837973",
+    "bookshelf_ID": "1-3-4-3",
+    "book_width": "14"
+  },
+  {
+    "book_name": "スーパー北斗殺人事件",
+    "display_name": "双葉社",
+    "SPEC_1": "西村京太郎",
+    "ISBN_number": "9784575008067",
+    "bookshelf_ID": "1-3-4-3",
+    "book_width": "14"
+  },
+  {
+    "book_name": "One piece",
+    "display_name": "集英社",
+    "SPEC_1": "尾田栄一郎",
+    "SPEC_2": "41",
+    "ISBN_number": "9784088740478",
+    "bookshelf_ID": "1-3-4-3",
+    "book_width": "14"
+  },
+  {
+    "book_name": "一日だけの殺し屋",
+    "display_name": "角川文庫 5007",
+    "SPEC_1": "赤川次郎",
+    "ISBN_number": "9784041497043",
+    "bookshelf_ID": "1-3-4-3",
+    "book_width": "14"
+  },
+  {
+    "book_name": "るり姉",
+    "display_name": "双葉文庫",
+    "SPEC_1": "椰月美智子",
+    "ISBN_number": "9784575515275",
+    "bookshelf_ID": "1-3-4-3",
+    "book_width": "14"
+  },
+  {
+    "book_name": "嘘つきみーくんと壊れたまーちゃん",
+    "display_name": "角川グループパブリッシング",
+    "SPEC_1": "佐藤敦紀",
+    "ISBN_number": "9784047156142",
+    "bookshelf_ID": "1-3-4-3",
+    "book_width": "14"
+  },
+  {
+    "book_name": "魔王さまの育児休暇",
+    "display_name": "講談社ラノベ文庫",
+    "SPEC_1": "菊池九五",
+    "ISBN_number": "9784065162118",
+    "bookshelf_ID": "1-3-4-3",
+    "book_width": "14"
+  },
+  {
+    "book_name": "春待つ僕ら",
+    "display_name": "講談社",
+    "SPEC_1": "あなしん",
+    "SPEC_2": "10",
+    "ISBN_number": "9784065125021",
+    "bookshelf_ID": "1-3-4-3",
+    "book_width": "14"
+  },
+  {
+    "book_name": "フルーツバスケット",
+    "display_name": "白泉社",
+    "SPEC_1": "高屋奈月",
+    "SPEC_2": "15",
+    "ISBN_number": "9784592178859",
+    "bookshelf_ID": "1-3-4-3",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ドラゴンボール",
+    "display_name": "集英社",
+    "SPEC_1": "鳥山明",
+    "SPEC_2": "18",
+    "ISBN_number": "9784088516158",
+    "bookshelf_ID": "1-3-4-4",
+    "book_width": "14"
+  },
+  {
+    "book_name": "刷ったもんだ!",
+    "display_name": "講談社",
+    "SPEC_1": "染谷みのる",
+    "SPEC_2": "04",
+    "ISBN_number": "9784065240861",
+    "bookshelf_ID": "1-3-4-4",
+    "book_width": "14"
+  },
+  {
+    "book_name": "キングダム",
+    "display_name": "集英社",
+    "SPEC_1": "原泰久",
+    "SPEC_2": "67",
+    "ISBN_number": "9784088925684",
+    "bookshelf_ID": "1-3-4-4",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ドラゴンクエスト",
+    "display_name": "集英社",
+    "SPEC_1": "稲田浩司",
+    "SPEC_2": "35",
+    "ISBN_number": "9784088722054",
+    "bookshelf_ID": "1-3-4-4",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ダイヤのA",
+    "display_name": "講談社",
+    "SPEC_1": "寺嶋裕二",
+    "SPEC_2": "28",
+    "ISBN_number": "9784063845648",
+    "bookshelf_ID": "1-3-4-4",
+    "book_width": "14"
+  },
+  {
+    "book_name": "魔法の国の19才♡旅行編",
+    "display_name": "講談社X文庫. Teen's heart",
+    "SPEC_1": "小林深雪",
+    "ISBN_number": "9784061997240",
+    "bookshelf_ID": "1-3-4-4",
+    "book_width": "14"
+  },
+  {
+    "book_name": "この国の同調圧力",
+    "display_name": "SB新書",
+    "SPEC_1": "山崎雅弘",
+    "ISBN_number": "9784815619206",
+    "bookshelf_ID": "1-3-4-4",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ママレード・ボーイlittle",
+    "display_name": "集英社",
+    "SPEC_1": "吉住渉",
+    "SPEC_2": "3",
+    "ISBN_number": "9784088453545",
+    "bookshelf_ID": "1-3-4-4",
+    "book_width": "14"
+  },
+  {
+    "book_name": "無縁坂",
+    "display_name": "光文社文庫",
+    "SPEC_1": "辻堂魁",
+    "ISBN_number": "9784334795146",
+    "bookshelf_ID": "1-3-4-4",
+    "book_width": "14"
+  },
+  {
+    "book_name": "明智警視の優雅なる事件簿",
+    "display_name": "講談社",
+    "SPEC_1": "さとうふみや",
+    "ISBN_number": "9784063343038",
+    "bookshelf_ID": "1-3-4-4",
+    "book_width": "14"
+  },
+  {
+    "book_name": "毎日が夏休み",
+    "display_name": "角川書店",
+    "SPEC_1": "大島‖弓子",
+    "ISBN_number": "9784049241464",
+    "bookshelf_ID": "1-3-4-5",
+    "book_width": "14"
+  },
+  {
+    "book_name": "あたしンち",
+    "display_name": "メディアファクトリー",
+    "SPEC_1": "けらえいこ",
+    "SPEC_2": "18",
+    "ISBN_number": "9784840148863",
+    "bookshelf_ID": "1-3-4-5",
+    "book_width": "14"
+  },
+  {
+    "book_name": "太平洋戦争・提督たちの決断",
+    "display_name": "PHP新書",
+    "SPEC_1": "半藤一利",
+    "ISBN_number": "9784569855615",
+    "bookshelf_ID": "1-3-4-5",
+    "book_width": "14"
+  },
+  {
+    "book_name": "新・幕末史",
+    "display_name": "幻冬舎新書",
+    "SPEC_1": "日本放送協会",
+    "ISBN_number": "9784344987173",
+    "bookshelf_ID": "1-3-4-5",
+    "book_width": "14"
+  },
+  {
+    "book_name": "門前仲町",
+    "display_name": "講談社文庫",
+    "SPEC_1": "荒崎一海",
+    "ISBN_number": "9784062939119",
+    "bookshelf_ID": "1-3-4-5",
+    "book_width": "14"
+  },
+  {
+    "book_name": "新しい階級社会",
+    "display_name": "講談社現代新書",
+    "SPEC_1": "橋本健二",
+    "ISBN_number": "9784065399033",
+    "bookshelf_ID": "1-3-4-5",
+    "book_width": "14"
+  },
+  {
+    "book_name": "仕事と心の流儀",
+    "display_name": "講談社現代新書",
+    "SPEC_1": "丹羽宇一郎",
+    "ISBN_number": "9784065146217",
+    "bookshelf_ID": "1-3-4-5",
+    "book_width": "14"
+  },
+  {
+    "book_name": "女の子の食卓",
+    "display_name": "集英社",
+    "SPEC_1": "志村志保子",
+    "SPEC_2": "7",
+    "ISBN_number": "9784088670775",
+    "bookshelf_ID": "1-3-4-5",
+    "book_width": "14"
+  },
+  {
+    "book_name": "こどものおもちゃ",
+    "display_name": "集英社",
+    "SPEC_1": "小花美穂",
+    "SPEC_2": "9",
+    "ISBN_number": "9784088560946",
+    "bookshelf_ID": "1-3-4-5",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ドラゴンボール",
+    "display_name": "集英社",
+    "SPEC_1": "鳥山明",
+    "SPEC_2": "9",
+    "ISBN_number": "9784088518398",
+    "bookshelf_ID": "1-3-4-5",
+    "book_width": "14"
+  }
+]

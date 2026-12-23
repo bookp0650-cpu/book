@@ -116,114 +116,162 @@ def _worker_alive():
     )
 
 
-def ensure_ocr_worker():
 
-    global _worker_proc, _worker_started_monotonic
+# 事前起動したOCRワーカーのPIDを保持
+_prewarmed_worker_pid = None
 
-    # The reload variant must never inherit a worker from an earlier request.
-    # In the normal variant this branch is disabled and the legacy persistent
-    # worker behavior is kept unchanged.
-    if _reload_each_sequence():
+
+def ensure_ocr_worker(
+    *,
+    prewarm=False,
+    reuse_prewarm=False,
+):
+    global _worker_proc
+    global _worker_started_monotonic
+    global _prewarmed_worker_pid
+
+    reload_mode = _reload_each_sequence()
+
+    # 事前起動したワーカーだけを一度再利用する
+    reuse = (
+        reload_mode
+        and (reuse_prewarm or prewarm)
+        and _worker_alive()
+        and _worker_proc.pid == _prewarmed_worker_pid
+    )
+
+    if reload_mode and not reuse:
+        _prewarmed_worker_pid = None
         shutdown_ocr_worker()
 
     with _worker_lock:
 
-        if (
-            _worker_alive()
-            and SOCKET_PATH.exists()
-        ):
+        if reuse and _worker_alive():
+
+            if prewarm:
+                return
+
+            print(
+                "[OCR PREWARM] reuse worker "
+                f"pid={_worker_proc.pid}",
+                flush=True,
+            )
+
+            # 次回以降は通常の再生成に戻す
+            _prewarmed_worker_pid = None
+
+        elif _worker_alive() and SOCKET_PATH.exists():
             return
 
-        if not OCR_PY.exists():
-            raise FileNotFoundError(
-                f"OCR python not found: "
-                f"{OCR_PY}"
-            )
-
-        if not OCR_WORKER_SCRIPT.exists():
-            raise FileNotFoundError(
-                f"OCR worker not found: "
-                f"{OCR_WORKER_SCRIPT}"
-            )
-
-        try:
-            SOCKET_PATH.unlink(
-                missing_ok=True
-            )
-        except Exception:
-            pass
-
-        if _reload_each_sequence():
-            print(
-                "[OCR WORKER] starting new worker"
-            )
         else:
-            print(
-                "[OCR WORKER CLIENT] "
-                "starting persistent OCR worker..."
+
+            if not OCR_PY.exists():
+                raise FileNotFoundError(str(OCR_PY))
+
+            if not OCR_WORKER_SCRIPT.exists():
+                raise FileNotFoundError(
+                    str(OCR_WORKER_SCRIPT)
+                )
+
+            SOCKET_PATH.unlink(missing_ok=True)
+
+            _worker_started_monotonic = time.monotonic()
+
+            _worker_proc = subprocess.Popen(
+                [
+                    str(OCR_PY),
+                    str(OCR_WORKER_SCRIPT),
+                    str(SOCKET_PATH),
+                ],
+                cwd=str(OCR_DIR),
+                env=_build_worker_env(),
             )
 
-        _worker_started_monotonic = time.monotonic()
-        _worker_proc = subprocess.Popen(
-            [
-                str(OCR_PY),
-                str(OCR_WORKER_SCRIPT),
-                str(SOCKET_PATH),
-            ],
-            cwd=str(
-                OCR_DIR
-            ),
-            env=_build_worker_env(),
-        )
-        record_phase(
-            "ocr_worker_start",
-            monotonic_seconds=_worker_started_monotonic,
-            worker_pid=_worker_proc.pid,
-            reload_each_sequence=_reload_each_sequence(),
-        )
+            record_phase(
+                "ocr_worker_start",
+                monotonic_seconds=_worker_started_monotonic,
+                worker_pid=_worker_proc.pid,
+                reload_each_sequence=reload_mode,
+            )
 
-        deadline = (
-            time.monotonic()
-            + 10.0
-        )
+            if prewarm:
+                _prewarmed_worker_pid = _worker_proc.pid
 
-        while (
-            time.monotonic()
-            < deadline
-        ):
+                print(
+                    "[OCR PREWARM] worker launched "
+                    f"pid={_worker_proc.pid}",
+                    flush=True,
+                )
 
-            if (
-                _worker_proc.poll()
-                is not None
-            ):
+                # モデル生成完了を待たずに戻る
+                # アーム移動とモデル生成を並列化
+                return
+
+            print(
+                "[OCR WORKER] starting new worker",
+                flush=True,
+            )
+
+        # 実際の認識要求時にはソケットを待つ
+        deadline = time.monotonic() + 10.0
+
+        while time.monotonic() < deadline:
+
+            if _worker_proc.poll() is not None:
                 raise RuntimeError(
-                    "OCR worker terminated "
-                    f"early: "
-                    f"returncode="
-                    f"{_worker_proc.returncode}"
+                    "OCR worker terminated early"
                 )
 
             if SOCKET_PATH.exists():
-                if _reload_each_sequence():
-                    print(
-                        "[OCR WORKER] "
-                        f"pid={_worker_proc.pid}"
-                    )
-                else:
-                    print(
-                        "[OCR WORKER CLIENT] "
-                        "worker socket ready"
-                    )
+                print(
+                    f"[OCR WORKER] pid={_worker_proc.pid}",
+                    flush=True,
+                )
                 return
 
-            time.sleep(
-                0.02
-            )
+            time.sleep(0.02)
 
         raise TimeoutError(
-            "OCR worker socket "
-            "startup timeout"
+            "OCR worker socket startup timeout"
         )
+
+
+def prewarm_book_ocr():
+    """モデル生成を撮影姿勢への移動中に行う。"""
+
+    if not _reload_each_sequence():
+        return
+
+    try:
+        ensure_ocr_worker(prewarm=True)
+
+    except Exception as exc:
+        print(
+            f"[OCR PREWARM] failed: {exc}",
+            flush=True,
+        )
+
+        shutdown_ocr_worker()
+
+
+def cleanup_book_ocr():
+    """認識終了・失敗時のGPUメモリ解放。"""
+
+    if _reload_each_sequence():
+        shutdown_ocr_worker()
+
+
+def abort_ocr_worker_now():
+    """非常停止時はロック取得を待たずに終了する。"""
+
+    proc = _worker_proc
+
+    if proc is not None:
+        try:
+            if proc.poll() is None:
+                proc.kill()
+        except Exception:
+            pass
 
 
 def _send_request(
@@ -233,7 +281,9 @@ def _send_request(
     sock = None
 
     try:
-        ensure_ocr_worker()
+        ensure_ocr_worker(
+            reuse_prewarm=(request.get("mode") == "book"),
+        )
 
         sock = socket.socket(
             socket.AF_UNIX,

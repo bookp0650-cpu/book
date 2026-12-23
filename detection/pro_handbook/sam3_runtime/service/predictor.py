@@ -6,6 +6,8 @@ from pathlib import Path
 import numpy as np
 import torch
 from .settings import (
+    BOOK_END_EXPECTED_SHA256,
+    BOOK_SPINE_EXPECTED_SHA256,
     MIN_AREA,
     NMS_IOU_THRESHOLD,
     PROCESSOR_CONFIDENCE_THRESHOLD,
@@ -132,4 +134,40 @@ def infer_storage_to_npz(
             spine_meta["inference_seconds"] + end_meta["inference_seconds"]
         ),
         "server_pipeline_seconds": time.perf_counter() - total_started,
+        "model_configuration": {
+            "book_spine": {
+                "checkpoint": loaded_models.book_spine.checkpoint,
+                "checkpoint_name": Path(
+                    str(loaded_models.book_spine.checkpoint)
+                ).name,
+                "checkpoint_format": loaded_models.book_spine.checkpoint_format,
+                "checkpoint_sha256_verified": BOOK_SPINE_EXPECTED_SHA256,
+                "prompt": "book spine",
+                "device": loaded_models.book_spine.device,
+                "strict_load": bool(loaded_models.book_spine.strict_load),
+            },
+            "book_end": {
+                "checkpoint": loaded_models.book_end.checkpoint,
+                "checkpoint_name": Path(
+                    str(loaded_models.book_end.checkpoint)
+                ).name,
+                "checkpoint_format": loaded_models.book_end.checkpoint_format,
+                "checkpoint_sha256_verified": BOOK_END_EXPECTED_SHA256,
+                "prompt": "book end",
+                "device": loaded_models.book_end.device,
+                "strict_load": bool(loaded_models.book_end.strict_load),
+            },
+            "inference_settings": {
+                "score_threshold": SCORE_THRESHOLD,
+                "processor_confidence_threshold": (
+                    PROCESSOR_CONFIDENCE_THRESHOLD
+                ),
+                "min_area": MIN_AREA,
+                "nms_iou_threshold": NMS_IOU_THRESHOLD,
+                "dtype_mode": "bf16",
+                "parallel_inference": False,
+                "inference_order": ["book_spine", "book_end"],
+                "input_color_order": "RGB",
+            },
+        },
     }

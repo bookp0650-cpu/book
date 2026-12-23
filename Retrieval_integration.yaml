@@ -3,14 +3,23 @@ robot:
     host: 192.168.2.197
 
 books:
-  master_file: /home/book/pro_book_SAM3/pro_hand_book_python/master_json/master_2go.json #master_20260216.json #/home/book/pro_book_SAM3/pro_hand_book_python/master_json/master_20260216_30.json #master_20260225_tohan.json
+  # 本の原本（全スクリプト共通・読むだけ）
+  # ridai_launch ではフォルダも指定でき、その場合は中の全 *.json をまとめて使う
+  master_file: /home/book/pro_book_SAM3/pro_hand_book_python/master_json/master_20260216.json #master_20260225_tohan.json
+
+  # retrieval_ridaisai.launch.py 専用の設定
+  # （launch 起動時に master_file から本を選び、selected_file に書き出す。
+  #   ridai の trigger / 統合プログラムは selected_file を読む）
+  ridai_launch:
+    random: true    # false: 上から順 / true: ランダム
+    count: 3       # all: 全部 / 3 など: その冊数
+    # launch が選んだ本の書き出し先（起動のたびに上書きされる）
+    selected_file: /home/book/pro_book_SAM3/pro_hand_book_python/master_json/master_current.json
 
 linear_lift:
   home_mm: 140.0
   move_to_container: 1100.0
 
-paths:
-  waypoint:
 paths:
   waypoint:
     init_to_capture:
@@ -27,7 +36,7 @@ paths:
   log:
     retrieval: /home/book/pro_book_SAM3/pro_hand_book_python/captures/retrieval_log.ods
 # ---------------- 通信設定 ----------------
-target_ip: "192.168.1.32" #"192.168.1.32" "192.168.0.200"
+target_ip: "192.168.0.200" #"192.168.1.32" "192.168.0.200"
 cmd_vel_sender:
   ros__parameters:
     tcp_port: 5065

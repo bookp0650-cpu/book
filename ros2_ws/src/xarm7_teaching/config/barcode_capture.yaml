@@ -17,6 +17,7 @@ waypoints:
   - 10.94
   - 23.19
 - name: p1
+  wait: false
   q:
   - 90.0
   - -0.43

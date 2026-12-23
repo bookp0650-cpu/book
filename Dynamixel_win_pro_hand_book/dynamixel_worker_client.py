@@ -88,6 +88,7 @@ class DynamixelWorkerClient:
         # unknown after IPC errors. Never discard/restart this worker automatically.
         self._sp_lin_start_attempted = False
         self._shutdown_acknowledged = False
+        self._roc_safety_path: str | None = None
         self._proc: subprocess.Popen[str] | None = None
 
         self._command_lock = (
@@ -299,6 +300,8 @@ class DynamixelWorkerClient:
         SP_LIN background start attempt in this client session.
         """
         with self._command_lock:
+            if self._roc_safety_path is not None:
+                raise DynamixelWorkerError("ROC session cannot restart its worker")
             if self._sp_lin_start_attempted:
                 raise DynamixelWorkerError(
                     "Restart blocked: SP_LIN background start was attempted. "
@@ -578,6 +581,48 @@ class DynamixelWorkerClient:
                 )
                 raise
 
+    def enable_roc_safety(self) -> None:
+        """Enable the dedicated stop/read channel before any ROC movement."""
+        import tempfile
+        if self._roc_safety_path is not None:
+            raise DynamixelWorkerError("ROC safety already enabled")
+        path = str(Path(tempfile.mkdtemp(prefix="dxl-roc-")) / "control.sock")
+        self._roc_safety_path = path
+        result = self._call_with_restart(
+            {"cmd": "enable_roc_safety", "socket_path": path}, timeout_sec=3.0)
+        if not isinstance(result, dict) or result.get("enabled") is not True:
+            raise DynamixelWorkerError("ROC safety channel not acknowledged")
+
+    def roc_snapshot(self) -> dict[str, Any]:
+        from .roc_worker_safety import request_safety
+        if self._roc_safety_path is None:
+            raise DynamixelWorkerError("ROC safety is not enabled")
+        return request_safety(self._roc_safety_path, "snapshot")
+
+    def roc_stop(self) -> bool:
+        from .roc_worker_safety import request_safety
+        if self._roc_safety_path is None:
+            raise DynamixelWorkerError("ROC safety is not enabled")
+        return request_safety(self._roc_safety_path, "stop").get("acknowledged") is True
+
+    def roc_test_axis_move(self, *, axis: str, target_position: int,
+                           expected_start_position: int, start_tolerance_ticks: int,
+                           max_displacement_ticks: int, profile_velocity: int,
+                           profile_acceleration: int, max_duration_sec: float) -> dict[str, Any]:
+        """One operator-planned synchronous move; never replay after IPC failure."""
+        if self._roc_safety_path is None:
+            raise DynamixelWorkerError("ROC safety is not enabled")
+        return self._call_with_restart({
+            "cmd": "roc_test_axis_move", "axis": axis,
+            "target_position": target_position,
+            "expected_start_position": expected_start_position,
+            "start_tolerance_ticks": start_tolerance_ticks,
+            "max_displacement_ticks": max_displacement_ticks,
+            "profile_velocity": profile_velocity,
+            "profile_acceleration": profile_acceleration,
+            "max_duration_sec": max_duration_sec,
+        }, timeout_sec=max_duration_sec + 5.0)
+
     # =====================================================
     # public API
     # =====================================================
@@ -704,7 +749,7 @@ class DynamixelWorkerClient:
                 "asynchronous": bool(asynchronous),
             },
             timeout_sec=(
-                8.0 if asynchronous else 20.0
+                8.0 if asynchronous else 35.0
             ),
         )
 
@@ -721,7 +766,7 @@ class DynamixelWorkerClient:
                 "asynchronous": bool(asynchronous),
             },
             timeout_sec=(
-                8.0 if asynchronous else 20.0
+                8.0 if asynchronous else 35.0
             ),
         )
 
@@ -738,7 +783,7 @@ class DynamixelWorkerClient:
                 "asynchronous": bool(asynchronous),
             },
             timeout_sec=(
-                8.0 if asynchronous else 20.0
+                8.0 if asynchronous else 35.0
             ),
         )
 
@@ -808,7 +853,10 @@ class DynamixelWorkerClient:
                 f"Invalid SP_LIN task status: {result!r}"
             )
 
-        for key in ("running", "completed", "failed", "error", "thread_alive"):
+        for key in (
+            "running", "completed", "failed", "error", "result",
+            "thread_alive",
+        ):
             if key not in result:
                 raise DynamixelWorkerError(
                     f"Missing SP_LIN task status field: {key}"
@@ -820,7 +868,7 @@ class DynamixelWorkerClient:
         self,
         asynchronous: bool = False,
         timeout_sec: float | None = None,
-    ) -> "DynamixelWorkerClient":
+    ) -> dict[str, Any]:
 
         wait_timeout_sec = 15.0 if timeout_sec is None else float(timeout_sec)
         if not math.isfinite(wait_timeout_sec) or wait_timeout_sec <= 0.0:
@@ -836,7 +884,7 @@ class DynamixelWorkerClient:
         if timeout_sec is not None:
             request["timeout_sec"] = wait_timeout_sec
 
-        self._call_with_restart(
+        result = self._call_with_restart(
             request,
             timeout_sec=(
                 8.0 if asynchronous
@@ -844,7 +892,21 @@ class DynamixelWorkerClient:
             ),
         )
 
-        return self
+        if asynchronous:
+            return {
+                "command_sent": bool(result is True),
+                "retraction_confirmed": False,
+                "reason": "asynchronous_retraction_not_confirmed",
+            }
+        if not isinstance(result, dict):
+            raise DynamixelWorkerError(
+                f"Invalid SP_LIN retraction result: {result!r}"
+            )
+        if "retraction_confirmed" not in result or "reason" not in result:
+            raise DynamixelWorkerError(
+                f"Incomplete SP_LIN retraction result: {result!r}"
+            )
+        return result
 
     def contract_sp_lin_pwm_home(
         self,

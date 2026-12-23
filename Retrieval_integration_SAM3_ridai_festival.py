@@ -336,15 +336,19 @@ def get_container_joint_motion_params(
     lift_height_mm: float,
 ) -> tuple[float, float]:
 
-    h = float(lift_height_mm)
+    h = max(0.0, float(lift_height_mm))
 
-    if h >= 800.0:
-        velocity = 1.0
-        acceleration = 2.0
+    if h < 500.0:
+        # 500mm未満：従来の比例式
+        ratio = h / 1100.0
+
+        velocity = 0.5 + (2.0 - 0.5) * ratio
+        acceleration = 1.0 + (4.0 - 1.0) * ratio
 
     else:
-        velocity = 0.5
-        acceleration = 1.0
+        # 500mm以上：高速設定で一定
+        velocity = 2.0
+        acceleration = 4.0
 
     print(
         "[CONTAINER JOINT MOTION] "
@@ -363,7 +367,7 @@ MAX_CURRENT_INSERT_ATTEMPTS = 4
 # 3回すべて失敗した場合にだけ、初期姿勢へ戻して次の本へ進む。
 MAX_RECOGNITION_ATTEMPTS = 3
 
-EMPTY_GRASP_POSITION_MIN = 3700
+EMPTY_GRASP_POSITION_MIN = 3200
 EMPTY_GRASP_POSITION_MAX = 4000
 
 LOG_HEADER = [
@@ -1173,8 +1177,8 @@ def main_sequence(  # pyright: ignore[reportGeneralTypeIssues]
             safe_motion(
                 lambda: arm._moveL(
                     capture_pose_for_retry,
-                    velocity=80.0,
-                    acceleration=40.0,
+                    velocity=120.0,
+                    acceleration=80.0,
                     asynchronous=False,
                 ),
                 monitor,
@@ -1429,7 +1433,7 @@ def main_sequence(  # pyright: ignore[reportGeneralTypeIssues]
                             run_capture_and_pca_sam3_refined_sam2_width(
                                 query=book_name,
                                 sam_device="gpu",
-                                target_height_m=0.09,
+                                target_height_m=0.08,
                             )
                         )
 
@@ -1713,6 +1717,21 @@ def main_sequence(  # pyright: ignore[reportGeneralTypeIssues]
                     )
 
 
+
+                # ==============================================
+                # ハンドOPEN
+                # ==============================================
+                if set_retrieval_stage(
+                    "HAND_OPENING"
+                ):
+
+                    HandMotors_retrieval = (
+                        HandMotors_retrieval.open_until_width(
+                            book_width,
+                            gravity=False,
+                        )
+                    )
+
                 # ==============================================
                 # 本正面への位置決め
                 # ==============================================
@@ -1725,6 +1744,9 @@ def main_sequence(  # pyright: ignore[reportGeneralTypeIssues]
                             p_robot_mm=p_robot_mm,
                             d_roll_rad=roll,
                             side=side,
+                            velocity = 350,
+                            acceleration = 350,
+
                         ),
                         monitor,
                         "insertz_before",
@@ -1743,27 +1765,13 @@ def main_sequence(  # pyright: ignore[reportGeneralTypeIssues]
                         f"Y={reaching_y_mm:.2f} mm"
                     )
 
-                # ==============================================
-                # ハンドOPEN
-                # ==============================================
-                if set_retrieval_stage(
-                    "HAND_OPENING"
-                ):
-
-                    HandMotors_retrieval = (
-                        HandMotors_retrieval.open_until_width(
-                            book_width,
-                            gravity=False,
-                        )
-                    )
-
 
                 set_retrieval_stage(
                     "HAND_OPEN_DONE"
                 )
                 # ================== 挿入・取り出し ==================
                 #input("insert: Enter / ""return to capture: Ctrl+D / ""exit: Ctrl+C")
-                time.sleep(3.0)
+                time.sleep(1.0)
 
                 do_insert = (
                     set_retrieval_stage(
@@ -1897,8 +1905,6 @@ def main_sequence(  # pyright: ignore[reportGeneralTypeIssues]
                                 "電流検知後のハンド閉鎖に失敗しました: "
                                 f"{hand_exc}"
                             ) from hand_exc
-
-                        time.sleep(1.0)
 
                         print(
                             "[HAND RETRY] "
@@ -2468,8 +2474,8 @@ def main_sequence(  # pyright: ignore[reportGeneralTypeIssues]
                     safe_motion(
                         lambda: arm._moveL(
                             retrieval_target_pose,
-                            velocity=TCP_VEL_1,
-                            acceleration=TCP_ACC_1,
+                            velocity=300,
+                            acceleration=250,
                             asynchronous=False,
                         ),
                         monitor,
@@ -2555,8 +2561,8 @@ def main_sequence(  # pyright: ignore[reportGeneralTypeIssues]
                 safe_motion(
                     lambda: arm._moveL(
                         capture_pose_for_retry,
-                        velocity=80.0,
-                        acceleration=40.0,
+                        velocity=150.0,
+                        acceleration=150.0,
                         asynchronous=False,
                     ),
                     monitor,
@@ -2941,7 +2947,7 @@ def main_sequence(  # pyright: ignore[reportGeneralTypeIssues]
         )
 
 
-        wait_time = 1.5
+        wait_time = 0.0
         wait_start_time = time.time()
 
         while (
@@ -3064,9 +3070,13 @@ def main():
     # ==============================
     # マスターデータ読み込み
     # ==============================
+    # launch が books.master_file から選んで books.ridai_launch.selected_file に書き出した本を読む
+    # （retrieval_list_trigger_ridaisai.py も同じファイルを読む）
     master_file = _resolve_config_relative_path(
         config,
-        config["books"]["master_file"],
+        (config["books"].get("ridai_launch") or {}).get(
+            "selected_file", "master_json/master_current.json"
+        ),
     )
     print(f"[MASTER] loaded: {master_file}")
     with master_file.open("r", encoding="utf-8") as f:
@@ -3342,8 +3352,8 @@ def main():
         arm=arm,
         monitor=monitor,
         yaml_path=config["paths"]["waypoint"]["init_to_capture"]["right"],
-        speed=1.0,
-        accel=1.0,
+        speed=1.8,
+        accel=1.8,
     )
 
     executor.add_node(waypoint_node)
@@ -3797,7 +3807,7 @@ def main():
 
 
         # まず1.5秒だけarmを動かす
-        wait_time = 1.5
+        wait_time = 0.5
         wait_start_time = time.time()
 
         while (

@@ -49,12 +49,13 @@ SP_ROT_BL = cfg.pos.spacer_rot.backlash
 SP_LIN_BACK = cfg.pos.spacer_lin.back
 SP_LIN_KEEP = -1 * cfg.pos.spacer_lin.keep
 SP_LIN_FRONT = SP_LIN_BACK - cfg.pos.spacer_lin.range
+# 伸長前の実測位置を同一Worker内で保持する。
+SP_LIN_EXPAND_START_POS: int | None = None
 # Experimental partial expansion for image-left tilt = real-world RIGHT book
 # tilt.  The measured maximum stroke is approximately 240 mm for 160000 step,
 # so 20000 step is approximately 30 mm; this is not a precision calibration.
 RIGHT_TILTED_SP_LIN_REDUCTION_STEPS = 0
 # PWMストッパー検知前の相対収縮量。短い右傾斜伸長(130000 step)にも余裕を残す。
-SP_LIN_RELATIVE_BACK_STEPS =  145000
 SP_LIN_RIGHT_TILTED_FRONT = (
     SP_LIN_FRONT + RIGHT_TILTED_SP_LIN_REDUCTION_STEPS
 )
@@ -126,67 +127,42 @@ def _dxl_retry(
     wait_sec: float = DXL_RETRY_WAIT_SEC,
 ) -> T:
     """
-    Dynamixel I/Oを短時間だけ再試行する。
-
-    1回目失敗時は同じDynamixelオブジェクトのPortHandlerを
-    close -> openしてから再試行する。
-
-    NOTE:
-        main側が保持しているdxl参照を古くしないため、
-        ここではDynamixelオブジェクトそのものは作り直さない。
+    読み取り通信の一時的なパケット異常のみ再試行する。
+    動作指令の自動再送・動作中のポート再接続は禁止する。
     """
+
     if retries < 1:
-        raise ValueError(f"retries must be >= 1: {retries}")
+        raise ValueError(f"Invalid retries: {retries}")
 
-    last_error: Exception | None = None
+    is_read = label.startswith("read_")
+    max_attempts = 3 if is_read else 1
 
-    for attempt in range(1, retries + 1):
+    for attempt in range(1, max_attempts + 1):
         try:
             with _DXL_IO_LOCK:
-                result = operation()
-
-            if attempt > 1:
-                print(
-                    f"[DXL RETRY] {label} recovered "
-                    f"({attempt}/{retries})"
-                )
-
-            return result
+                return operation()
 
         except Exception as exc:
-            last_error = exc
+            error_text = str(exc).lower()
 
-            print(
-                f"[DXL RETRY] {label} failed "
-                f"({attempt}/{retries}): "
-                f"{type(exc).__name__}: {exc}"
+            retryable = is_read and (
+                "incorrect status packet" in error_text
             )
 
-            if attempt >= retries:
-                break
+            print(
+                f"[DXL RETRY] {label}: "
+                f"{attempt}/{max_attempts}: {exc}"
+            )
 
-            # 取得済みの同一オブジェクトを維持したまま
-            # シリアルポートだけ再オープンする。
-            try:
-                print(
-                    f"[DXL RETRY] reopening serial port: {PORT}"
-                )
-                with _DXL_IO_LOCK:
-                    dxl.reopen_port(wait_sec=wait_sec)
+            if not retryable or attempt >= max_attempts:
+                raise RuntimeError(
+                    f"{label} failed: {exc}"
+                ) from exc
 
-            except Exception as reopen_exc:
-                print(
-                    "[DXL RETRY][WARN] reopen_port failed: "
-                    f"{type(reopen_exc).__name__}: "
-                    f"{reopen_exc}"
-                )
-
-            time.sleep(wait_sec)
-
-    raise RuntimeError(
-        f"{label} failed after {retries} attempts: {last_error}"
-    ) from last_error
-
+            if SP_LIN_ABORT_EVENT.wait(0.03):
+                raise RuntimeError(
+                    "SP_LIN emergency stop requested"
+                ) from exc
 
 def _safe_disable_torque(
     dxl: Dynamixel,
@@ -475,7 +451,7 @@ def home_sp_lin_stop_test(
         )
 
         started = time.monotonic()
-        pwm_history = deque(maxlen=5)
+        pwm_history = deque(maxlen=10)
 
         while True:
             _check_sp_lin_abort()
@@ -491,11 +467,12 @@ def home_sp_lin_stop_test(
 
             pwm_history.append(abs(pwm))
 
-            if len(pwm_history) == 5:
-                pwm_avg = sum(pwm_history) / 5
+            if len(pwm_history) == 10:
+                pwm_avg = sum(pwm_history) / 10
 
                 # PWM平均の確認
-                if pwm_avg >= 740:
+                if (pwm_avg >= SP_LIN_HOME_PWM_THRESHOLD
+                        and abs(vel) < VELOCITY_THRESHOLD):
                     print(
                         f"[SP_LIN PWM STOP REQUEST] "
                         f"pos={pos}, vel={vel}, "
@@ -579,172 +556,88 @@ def home_sp_lin_stop_test(
 # ============================================================
 # Spacer linear axis
 # ============================================================
+def _expand_sp_lin_relative(
+    dxl: Dynamixel,
+    steps: int,
+    asynchronous: bool,
+    timeout_sec: float,
+    label: str,
+):
+    global SP_LIN_EXPAND_START_POS
+    _check_sp_lin_abort()
+    if SP_LIN_EXPAND_START_POS is not None:
+        raise RuntimeError("Previous SP_LIN cycle not completed")
+    if steps <= 0:
+        raise ValueError(f"Invalid extension steps: {steps}")
+
+    try:
+        _dxl_retry(
+            "enable_torque(expand_sp_lin_relative)",
+            lambda: dxl.enable_torque(SP_LIN_ID),
+            dxl=dxl,
+        )
+        time.sleep(0.1)
+        current_pos = int(_dxl_retry(
+            "read_position(expand_sp_lin_relative)",
+            lambda: dxl.read_position(SP_LIN_ID),
+            dxl=dxl,
+        ))
+        target_pos = current_pos - steps
+        # 指令失敗時にも基準を消さず、再伸長を防止する。
+        SP_LIN_EXPAND_START_POS = current_pos
+        print(
+            f"[{label}] current={current_pos}, delta={-steps}, "
+            f"target={target_pos}, return_target={current_pos}"
+        )
+        with _DXL_IO_LOCK:
+            _check_sp_lin_abort()
+            dxl.write_position(SP_LIN_ID, target_pos)
+
+        if asynchronous:
+            print(f"[{label}] command sent asynchronously")
+            return True
+
+        position = _wait_position(
+            dxl, SP_LIN_ID, target_pos,
+            label=label, timeout_sec=timeout_sec,
+            print_interval_sec=0.5,
+        )
+        with _DXL_IO_LOCK:
+            dxl.disable_torque(SP_LIN_ID)
+            if int(dxl.read_torque_enable(SP_LIN_ID)) != 0:
+                raise RuntimeError("SP_LIN torque OFF not verified")
+        print(f"[{label}] done: current={position}")
+        return True
+    except Exception:
+        _safe_disable_torque(
+            dxl, SP_LIN_ID, label="disable_torque(expand_sp_lin_relative_error)"
+        )
+        raise
+
+
 def expand_sp_lin(
     dxl: Dynamixel,
     asynchronous: bool = False,
-    timeout_sec: float = 15.0,
+    timeout_sec: float = 25.0,
 ):
-    """スペーサ直動軸をSP_LIN_FRONTまで伸ばす。"""
-    print(
-        f"[SP_LIN EXPAND] target={SP_LIN_FRONT}"
+    """現在位置を基準に通常伸長する。"""
+    return _expand_sp_lin_relative(
+        dxl, int(cfg.pos.spacer_lin.range), asynchronous,
+        timeout_sec, "SP_LIN EXPAND",
     )
-
-    _dxl_retry(
-        "enable_torque(expand_sp_lin)",
-        lambda: dxl.enable_torque(SP_LIN_ID),
-        dxl=dxl,
-    )
-
-    time.sleep(0.1)
-
-    # 現在位置を取得
-    current_pos = int(_dxl_retry(
-        "read_position(expand_sp_lin_before)",
-        lambda: dxl.read_position(SP_LIN_ID),
-        dxl=dxl,
-    ))
-
-    # 現在位置から相対的に150000 step伸長（マイナス方向）
-    target_pos = current_pos - cfg.pos.spacer_lin.range
-
-    print(
-        f"[SP_LIN RELATIVE EXPAND] "
-        f"current={current_pos}, "
-        f"delta=-{cfg.pos.spacer_lin.range}, target={target_pos}"
-    )
-
-    _dxl_retry(
-        "write_position(expand_sp_lin)",
-        lambda: dxl.write_position(
-            SP_LIN_ID,
-            target_pos,
-        ),
-        dxl=dxl,
-    )
-
-    if asynchronous:
-        print("[SP_LIN EXPAND] command sent asynchronously")
-        return True
-
-    try:
-        position = _wait_position(
-            dxl,
-            SP_LIN_ID,
-            target_pos,
-            label="SP_LIN EXPAND",
-            timeout_sec=timeout_sec,
-            print_interval_sec=0.5,
-        )
-
-        print(
-            f"[SP_LIN EXPAND] done: current={position}"
-        )
-
-        _safe_disable_torque(
-            dxl,
-            SP_LIN_ID,
-            label="disable_torque(expand_sp_lin)",
-        )
-        return True
-
-    except Exception:
-        _safe_disable_torque(
-            dxl,
-            SP_LIN_ID,
-            label="disable_torque(expand_sp_lin_error)",
-        )
-        raise
 
 
 def expand_sp_lin_right_tilted(
     dxl: Dynamixel,
     asynchronous: bool = False,
-    timeout_sec: float = 15.0,
+    timeout_sec: float = 30.0,
 ):
-    """右傾斜用に現在位置から相対的に短く伸長する。"""
-
-    # YAMLから伸長量を取得
-    expand_steps = int(cfg.pos.spacer_lin.range)
-    reduction_steps = RIGHT_TILTED_SP_LIN_REDUCTION_STEPS
-
-    relative_steps = expand_steps - reduction_steps
-
-    if relative_steps <= 0:
-        raise ValueError(
-            f"Invalid right-tilted extension: "
-            f"range={expand_steps}, reduction={reduction_steps}"
-        )
-
-    # 現在位置を取得
-    current_pos = int(_dxl_retry(
-        "read_position(expand_sp_lin_right_tilted_before)",
-        lambda: dxl.read_position(SP_LIN_ID),
-        dxl=dxl,
-    ))
-
-    # 現在位置から相対的に伸長
-    target_pos = current_pos - relative_steps
-
-    print(
-        "[SP_LIN RIGHT-TILTED RELATIVE EXPAND] "
-        f"current={current_pos}, "
-        f"delta=-{relative_steps}, "
-        f"target={target_pos}"
+    """現在位置を基準に右傾斜用の伸長を行う。"""
+    steps = int(cfg.pos.spacer_lin.range) - RIGHT_TILTED_SP_LIN_REDUCTION_STEPS
+    return _expand_sp_lin_relative(
+        dxl, steps, asynchronous, timeout_sec,
+        "SP_LIN RIGHT-TILTED PARTIAL EXPAND",
     )
-
-    _dxl_retry(
-        "enable_torque(expand_sp_lin_right_tilted)",
-        lambda: dxl.enable_torque(SP_LIN_ID),
-        dxl=dxl,
-    )
-
-    time.sleep(0.1)
-
-    _dxl_retry(
-        "write_position(expand_sp_lin_right_tilted)",
-        lambda: dxl.write_position(
-            SP_LIN_ID,
-            target_pos,
-        ),
-        dxl=dxl,
-    )
-
-    if asynchronous:
-        print(
-            "[SP_LIN RIGHT-TILTED PARTIAL EXPAND] "
-            "command sent asynchronously"
-        )
-        return True
-
-    try:
-        position = _wait_position(
-            dxl,
-            SP_LIN_ID,
-            target_pos,
-            label="SP_LIN RIGHT-TILTED PARTIAL EXPAND",
-            timeout_sec=timeout_sec,
-            print_interval_sec=0.5,
-        )
-
-        print(
-            "[SP_LIN RIGHT-TILTED PARTIAL EXPAND] "
-            f"done: current={position}"
-        )
-
-        _safe_disable_torque(
-            dxl,
-            SP_LIN_ID,
-            label="disable_torque(expand_sp_lin_right_tilted)",
-        )
-        return True
-
-    except Exception:
-        _safe_disable_torque(
-            dxl,
-            SP_LIN_ID,
-            label="disable_torque(expand_sp_lin_right_tilted_error)",
-        )
-        raise
 
 
 def contract_sp_lin_1(
@@ -808,13 +701,17 @@ def contract_sp_lin_1(
         raise
 
 
-def contract_sp_lin_2(
+def _contract_sp_lin_2_absolute(
     dxl: Dynamixel,
     asynchronous: bool = False,
     timeout_sec: float = 15.0,
 ):
-    """現在位置から相対収縮し、その後PWMによるストッパー検知で終了する。"""
-    print(f"[SP_LIN BACK] start: relative=+{SP_LIN_RELATIVE_BACK_STEPS} steps")
+    """伸長開始位置まで戻し、実際の伸長分を収縮する。"""
+    global SP_LIN_EXPAND_START_POS
+    if SP_LIN_EXPAND_START_POS is None:
+        raise RuntimeError("SP_LIN expand start position is unknown")
+    target_pos = int(SP_LIN_EXPAND_START_POS)
+    print(f"[SP_LIN BACK] start: target={target_pos}")
 
     _check_sp_lin_abort()
     _dxl_retry(
@@ -825,39 +722,46 @@ def contract_sp_lin_2(
 
     time.sleep(0.1)
 
-    current_pos = _dxl_retry(
-        "read_position(contract_sp_lin_2_before)",
-        lambda: dxl.read_position(SP_LIN_ID),
-        dxl=dxl,
-    )
+    try:
+        current_pos = _dxl_retry(
+            "read_position(contract_sp_lin_2_before)",
+            lambda: dxl.read_position(SP_LIN_ID),
+            dxl=dxl,
+        )
 
-    # ここでの位置は固定の原点ではなく、毎サイクル測定した現在位置。
-    target_pos = int(current_pos) + SP_LIN_RELATIVE_BACK_STEPS
-    print(
-        f"[SP_LIN RELATIVE BACK] current={current_pos}, "
-        f"delta=+{SP_LIN_RELATIVE_BACK_STEPS}, target={target_pos}"
-    )
+        current_pos = int(current_pos)
+        delta = target_pos - current_pos
+        if delta < -int(POSITION_THRESHOLD) or delta > int(cfg.pos.spacer_lin.range) + int(POSITION_THRESHOLD):
+            raise RuntimeError(f"SP_LIN return displacement outside expected range: {delta}")
+        print(f"[SP_LIN RELATIVE BACK] current={current_pos}, delta={delta}, target={target_pos}")
 
-    _log_sp_lin_position(
-        "back_before_command",
-        current_pos,
-        target_pos,
-        note="relative target based on present position",
-    )
-
-    print(
-        f"[SP_LIN BACK] before command={current_pos}"
-    )
-
-    _check_sp_lin_abort()
-    _dxl_retry(
-        "write_position(contract_sp_lin_2)",
-        lambda: dxl.write_position(
-            SP_LIN_ID,
+        _log_sp_lin_position(
+            "back_before_command",
+            current_pos,
             target_pos,
-        ),
-        dxl=dxl,
-    )
+            note="relative return target",
+        )
+
+        print(
+            f"[SP_LIN BACK] before command={current_pos}"
+        )
+
+        _check_sp_lin_abort()
+        _dxl_retry(
+            "write_position(contract_sp_lin_2)",
+            lambda: dxl.write_position(
+                SP_LIN_ID,
+                target_pos,
+            ),
+            dxl=dxl,
+        )
+    except Exception:
+        _safe_disable_torque(
+            dxl,
+            SP_LIN_ID,
+            label="disable_torque(contract_sp_lin_2_command_error)",
+        )
+        raise
 
     if asynchronous:
         print("[SP_LIN BACK] command sent asynchronously")
@@ -877,31 +781,30 @@ def contract_sp_lin_2(
             "back_reached_torque_on",
             position,
             target_pos,
-            note="relative target reached",
+            note="relative return target reached",
         )
 
         print(
             f"[SP_LIN BACK] done: current={position}"
         )
 
+        with _DXL_IO_LOCK:
+            dxl.disable_torque(SP_LIN_ID)
+            if int(dxl.read_torque_enable(SP_LIN_ID)) != 0:
+                raise RuntimeError("SP_LIN torque OFF not verified")
         _check_sp_lin_abort()
-        print("[SP_LIN BACK] starting additional PWM detection")
-
-        result = home_sp_lin_stop_test(
-            dxl,
-            pwm_cap=885,
-            profile_velocity=500,
-            max_travel_steps=1000000,
-            timeout_sec=20.0,
-        )
-
-        if result.get("reason") != "high_pwm_detected":
-            raise RuntimeError(
-                f"SP_LIN PWM detection failed: {result}"
-            )
-
-        print("[SP_LIN BACK] PWM stop confirmed:", result)
-        return True
+        position_error = abs(int(position) - target_pos)
+        SP_LIN_EXPAND_START_POS = None
+        return {
+            "reason": "absolute_sp_lin_back_reached",
+            "retraction_confirmed": True,
+            "target_position": int(target_pos),
+            "measured_position": int(position),
+            "position_error": int(position_error),
+            "position_tolerance": int(POSITION_THRESHOLD),
+            "completion_method": "1011_absolute_position",
+            "target_source": "recorded_expansion_start",
+        }
 
     except Exception:
         _safe_disable_torque(
@@ -915,6 +818,230 @@ def contract_sp_lin_2(
 # ============================================================
 # Gripper
 # ============================================================
+
+# ============================================================
+# 嶋崎改良：最終収縮時のPWM停止検知
+# ============================================================
+
+SP_LIN_PWM_HOME_ENABLED = True
+
+# 実機試験で確認した安全な値を設定する
+SP_LIN_HOME_PWM_CAP = 885
+SP_LIN_HOME_PWM_THRESHOLD = 730
+SP_LIN_HOME_NORMAL_VELOCITY = 500
+SP_LIN_HOME_PROFILE_VELOCITY = 300
+SP_LIN_HOME_MARGIN_STEPS = 18000
+
+
+def contract_sp_lin_2(
+    dxl: Dynamixel,
+    asynchronous: bool = False,
+    timeout_sec: float = 15.0,
+):
+    global SP_LIN_EXPAND_START_POS
+
+    if not SP_LIN_PWM_HOME_ENABLED:
+        return _contract_sp_lin_2_absolute(
+            dxl,
+            asynchronous=asynchronous,
+            timeout_sec=timeout_sec,
+        )
+
+    if asynchronous:
+        raise RuntimeError(
+            "Use background worker for PWM homing"
+        )
+
+    if SP_LIN_EXPAND_START_POS is None:
+        raise RuntimeError("SP_LIN expand start position unknown")
+
+    cap = SP_LIN_HOME_PWM_CAP
+    speed = SP_LIN_HOME_PROFILE_VELOCITY
+    margin = SP_LIN_HOME_MARGIN_STEPS
+    threshold = SP_LIN_HOME_PWM_THRESHOLD
+
+    if (
+        cap is None or speed is None or margin is None
+        or not 0 < threshold < cap
+        or speed <= 0 or margin <= 0
+        or timeout_sec <= 0
+    ):
+        raise RuntimeError("SP_LIN home settings not validated")
+
+    reference = int(SP_LIN_EXPAND_START_POS)
+    _check_sp_lin_abort()
+
+    with _DXL_IO_LOCK:
+        current = int(dxl.read_position(SP_LIN_ID))
+
+    delta = reference - current
+
+    if not (
+        -margin <= delta
+        <= int(cfg.pos.spacer_lin.range) + margin
+    ):
+        raise RuntimeError(
+            f"SP_LIN unexpected return displacement: {delta}"
+        )
+
+    max_travel = delta + margin
+
+    if not 0 < max_travel <= 1000000:
+        raise RuntimeError("SP_LIN invalid homing travel")
+
+    print(
+        f"[SP_LIN PWM HOME] current={current}, "
+        f"reference={reference}, "
+        f"max_travel={max_travel}"
+    )
+
+    try:
+        deadline = time.monotonic() + timeout_sec
+        axis = SP_LIN_ID
+
+        # 第1段階：格納基準位置の18000 step手前まで通常収縮
+        approach_target = reference - margin
+
+        if current < approach_target:
+            print(
+                f"[SP_LIN NORMAL RETRACT] "
+                f"current={current}, target={approach_target}, "
+                f"speed={SP_LIN_HOME_NORMAL_VELOCITY}"
+            )
+
+            old_profile = None
+
+            try:
+                with _DXL_IO_LOCK:
+                    _check_sp_lin_abort()
+                    dxl.disable_torque(axis)
+
+                    if int(dxl.read_torque_enable(axis)) != 0:
+                        raise RuntimeError("SP_LIN torque OFF not verified")
+
+                    old_profile = int(dxl.read_profile_velocity(axis))
+                    dxl.write_profile_velocity(
+                        axis, SP_LIN_HOME_NORMAL_VELOCITY
+                    )
+                    dxl.write_position(axis, current)
+                    _check_sp_lin_abort()
+                    dxl.enable_torque(axis)
+                    _check_sp_lin_abort()
+                    dxl.write_position(axis, approach_target)
+
+                remaining_time = deadline - time.monotonic()
+
+                if remaining_time <= 0:
+                    raise TimeoutError("SP_LIN approach timeout")
+
+                _wait_position(
+                    dxl,
+                    axis,
+                    approach_target,
+                    label="SP_LIN NORMAL RETRACT",
+                    timeout_sec=remaining_time,
+                    print_interval_sec=0.5,
+                )
+
+            finally:
+                with _DXL_IO_LOCK:
+                    dxl.disable_torque(axis)
+
+                    if int(dxl.read_torque_enable(axis)) != 0:
+                        raise RuntimeError("SP_LIN torque OFF not verified")
+
+                    if old_profile is not None:
+                        dxl.write_profile_velocity(axis, old_profile)
+
+        # 第2段階：収納端付近のみ低速でPWM停止検知
+        _check_sp_lin_abort()
+
+        with _DXL_IO_LOCK:
+            current = int(dxl.read_position(axis))
+
+        max_travel = reference + margin - current
+
+        if not 0 < max_travel <= 2 * margin + int(POSITION_THRESHOLD):
+            raise RuntimeError(
+                f"SP_LIN invalid final search travel: {max_travel}"
+            )
+
+        remaining_time = deadline - time.monotonic()
+
+        if remaining_time <= 0:
+            raise TimeoutError("SP_LIN home timeout")
+
+        print(
+            f"[SP_LIN SLOW PWM HOME] "
+            f"current={current}, speed={speed}, "
+            f"max_travel={max_travel}"
+        )
+
+        result = home_sp_lin_stop_test(
+            dxl,
+            pwm_cap=cap,
+            profile_velocity=speed,
+            max_travel_steps=max_travel,
+            timeout_sec=remaining_time,
+        )
+
+        _check_sp_lin_abort()
+
+        if result.get("reason") != "high_pwm_detected":
+            raise RuntimeError("PWM stop not detected")
+
+        pos = int(result["position"])
+        vel = int(result["velocity"])
+
+        if abs(pos - reference) > margin:
+            raise RuntimeError(
+                f"SP_LIN stopped outside home region: {pos}"
+            )
+
+        if abs(vel) >= VELOCITY_THRESHOLD:
+            raise RuntimeError(
+                f"SP_LIN high PWM while moving: {vel}"
+            )
+
+        with _DXL_IO_LOCK:
+            if int(dxl.read_torque_enable(SP_LIN_ID)) != 0:
+                raise RuntimeError("SP_LIN torque OFF not verified")
+
+            final_pos = int(dxl.read_position(SP_LIN_ID))
+
+        if abs(final_pos - reference) > margin:
+            raise RuntimeError("SP_LIN final position outside home region")
+
+        _check_sp_lin_abort()
+
+        SP_LIN_EXPAND_START_POS = None
+
+        result.update({
+            "reason": "pwm_home_detected",
+            "retraction_confirmed": True,
+            "target_position": reference,
+            "measured_position": final_pos,
+            "position_error": abs(final_pos - reference),
+            "position_tolerance": margin,
+            "completion_method": "pwm_stop_detection",
+            "target_source": "recorded_expansion_start",
+        })
+
+        print(f"[SP_LIN PWM HOME COMPLETE] {result}")
+        return result
+
+    except BaseException:
+        SP_LIN_ABORT_EVENT.set()
+        _safe_disable_torque(
+            dxl,
+            SP_LIN_ID,
+            label="disable_torque(pwm_home_error)",
+        )
+        raise
+
+
+# 嶋崎改良 終了
+
 def open_for_storage_release_full(
     dxl: Dynamixel,
     timeout_sec: float = STORAGE_RELEASE_TIMEOUT_SEC,
