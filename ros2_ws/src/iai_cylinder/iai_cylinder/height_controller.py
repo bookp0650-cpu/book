@@ -2,6 +2,9 @@
 import os
 import time
 import threading
+import json
+import math
+from collections import deque
 
 import serial
 import minimalmodbus
@@ -11,7 +14,7 @@ import rclpy
 from rclpy.node import Node
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
-from std_msgs.msg import Float32, Bool
+from std_msgs.msg import Float32, Bool, String
 
 
 # ============================================================
@@ -44,6 +47,8 @@ NORMAL_TIMEOUT_S = 2.0
 # ============================================================
 TARGET_TOPIC = "/target_mm"
 ESTOP_TOPIC = "/emergency_stop"
+TRACKED_TARGET_TOPIC = "/lift_target_request"
+STATUS_TOPIC = "/lift_move_status"
 
 # True:
 #   緊急停止時にSTPだけでなくSONもOFFにする
@@ -58,6 +63,8 @@ SERVO_OFF_ON_ESTOP = True
 POSITION_TOLERANCE_MM = 1.0
 MOVE_TIMEOUT_S = 20.0
 MOVE_MONITOR_INTERVAL_S = 0.05
+POSITION_STABLE_SEC = 0.25
+POSITION_STABLE_RANGE_MM = 0.05
 
 MOVE_VELOCITY_MM_S = 100.0
 MOVE_ACCELERATION_G = 0.30
@@ -590,7 +597,28 @@ def restore_position_table(inst, table):
 # ============================================================
 # 移動処理
 # ============================================================
-def move_to_mm(inst, target_mm, estop_event=None):
+def require_servo(inst, event, timeout=0.0):
+    start = time.monotonic()
+    previous = None
+    while True:
+        check_emergency_stop(inst, event)
+        alarm = read_register_u16(inst, REG_ALMC)
+        status = read_register_u16(inst, REG_DSS1)
+        check_emergency_stop(inst, event)
+        detail = f"DSS1=0x{status:04X} SV={int(bool(status & 0x1000))} ALMC=0x{alarm:04X}"
+        if previous != status:
+            print(f"[SERVO] {detail}", flush=True)
+            previous = status
+        if alarm or status & 0x8400:
+            raise RuntimeError("IAI stop/alarm: " + detail)
+        if status & 0x1000:
+            return
+        if time.monotonic() - start >= timeout:
+            raise RuntimeError("Servo not ready: " + detail)
+        time.sleep(0.05)
+
+
+def move_to_mm(inst, target_mm, estop_event=None, on_position=None, on_motion=None):
     """
     指定高さへ移動する。
 
@@ -602,6 +630,7 @@ def move_to_mm(inst, target_mm, estop_event=None):
         estop_event,
     )
 
+    require_servo(inst, estop_event, timeout=3.0)
     cur = read_pnow_mm(inst)
 
     print(
@@ -664,6 +693,7 @@ def move_to_mm(inst, target_mm, estop_event=None):
             POS_NO,
         )
 
+        require_servo(inst, estop_event)
         # CSTRを出す直前に最終確認
         check_emergency_stop(
             inst,
@@ -678,7 +708,8 @@ def move_to_mm(inst, target_mm, estop_event=None):
         )
 
         # ---- 監視 ----
-        t0 = time.time()
+        t0 = time.monotonic()
+        stable_samples = deque()
 
         while True:
             # 位置を読む前に停止確認
@@ -704,11 +735,27 @@ def move_to_mm(inst, target_mm, estop_event=None):
             #     f"(err={err:.2f} mm)"
             # )
 
+            if on_motion is not None and abs(target_mm - cur) - err >= 0.5:
+                on_motion(pos)
+                on_motion = None
+            if on_position is not None:
+                on_position(pos)
+            now = time.monotonic()
             if err <= POSITION_TOLERANCE_MM:
-                print("[OK] reached")
-                return
+                stable_samples.append((now, pos))
+                while (len(stable_samples) > 1 and
+                       now - stable_samples[1][0] >= POSITION_STABLE_SEC):
+                    stable_samples.popleft()
+                if (now - stable_samples[0][0] >= POSITION_STABLE_SEC and
+                        max(p for _, p in stable_samples) - min(p for _, p in stable_samples)
+                        <= POSITION_STABLE_RANGE_MM):
+                    check_emergency_stop(inst, estop_event)
+                    print(f"[OK] reached and position stable: {pos:.2f} mm")
+                    return pos
+            else:
+                stable_samples.clear()
 
-            if time.time() - t0 > MOVE_TIMEOUT_S:
+            if now - t0 > MOVE_TIMEOUT_S:
                 # タイムアウトした状態で動作を継続させない。
                 if estop_event is not None:
                     estop_event.set()
@@ -760,6 +807,11 @@ class IaiCylinderNode(Node):
 
         self.state_lock = threading.Lock()
         self.busy = False
+        self.last_request_id = None
+        self.last_target_mm = None
+        self.current_pub = self.create_publisher(Float32, "/current_mm", 10)
+        self.move_done_pub = self.create_publisher(Bool, "/lift_move_done", 10)
+        self.status_pub = self.create_publisher(String, STATUS_TOPIC, 10)
 
         # /target_mmが長時間動いていても、/emergency_stopを
         # 別スレッドで処理できるよう別callback groupに分離する。
@@ -771,6 +823,11 @@ class IaiCylinderNode(Node):
             TARGET_TOPIC,
             self.cb_target,
             10,
+            callback_group=self.target_callback_group,
+        )
+
+        self.create_subscription(
+            String, TRACKED_TARGET_TOPIC, self.cb_tracked_target, 10,
             callback_group=self.target_callback_group,
         )
 
@@ -819,7 +876,10 @@ class IaiCylinderNode(Node):
         if bool(msg.data):
             # まずソフト側の停止フラグを立てる。
             # move_to_mm()もこのフラグを監視している。
-            self.estop_event.set()
+            with self.state_lock:
+                self.estop_event.set()
+                self._publish_status(self.last_request_id, self.last_target_mm,
+                                     "failed", error="Emergency stop requested")
 
             self.get_logger().fatal(
                 "EMERGENCY STOP RECEIVED"
@@ -883,54 +943,80 @@ class IaiCylinderNode(Node):
     # --------------------------------------------------------
     # 高さ指令
     # --------------------------------------------------------
+    def _publish_position(self, pos):
+        self.current_pub.publish(Float32(data=float(pos)))
+
+    def _publish_status(self, request_id, target_mm, state, current_mm=None, error=None):
+        # Call under state_lock when updating motion state.
+        self.move_done_pub.publish(Bool(data=(state == "done")))
+        self.status_pub.publish(String(data=json.dumps({
+            "request_id": request_id, "target_mm": target_mm,
+            "state": state, "current_mm": current_mm, "error": error,
+        }, allow_nan=False)))
+
     def cb_target(self, msg):
-        if self.estop_event.is_set():
-            self.get_logger().error(
-                "Emergency stop is active. Ignore target command."
-            )
+        # Existing Float32 interface remains supported.
+        self._execute_target(float(msg.data), None)
+
+    def cb_tracked_target(self, msg):
+        try:
+            data = json.loads(msg.data)
+            request_id = data["request_id"]
+            target_mm = float(data["target_mm"])
+            if not isinstance(request_id, str) or not request_id:
+                raise ValueError("invalid request_id")
+        except Exception as exc:
+            self.get_logger().error(f"Invalid lift request: {exc}")
             return
+        self._execute_target(target_mm, request_id)
 
+    def _execute_target(self, target_mm, request_id):
+        if not math.isfinite(target_mm):
+            with self.state_lock:
+                self._publish_status(request_id, None, "failed", error="invalid target")
+            return
         with self.state_lock:
-            if self.busy:
-                self.get_logger().warn(
-                    "Busy, ignore target command"
-                )
+            if self.estop_event.is_set() or self.busy:
+                self._publish_status(request_id, target_mm, "failed", error="E-stop active or busy")
                 return
-
+            if self.last_request_id is not None and self.last_request_id != request_id:
+                self._publish_status(self.last_request_id, self.last_target_mm,
+                                     "failed", error="superseded by new target")
             self.busy = True
+            self.last_request_id = request_id
+            self.last_target_mm = target_mm
+
+        def report_motion(pos):
+            with self.state_lock:
+                if self.estop_event.is_set():
+                    raise EmergencyStopRequested("Emergency stop requested")
+                self._publish_status(request_id, target_mm, "moving", pos)
+
 
         try:
-            target_mm = float(msg.data)
-
-            self.get_logger().info(
-                f"Target received: {target_mm:.2f} mm"
-            )
-
-            move_to_mm(
-                self.inst,
-                target_mm,
-                self.estop_event,
-            )
-
-            self.get_logger().info(
-                "Motion finished"
-            )
-
-        except EmergencyStopRequested as e:
-            self.get_logger().fatal(
-                f"Motion aborted by emergency stop: {e}"
-            )
-
-        except MoveTimeoutError as e:
-            self.get_logger().error(
-                f"Motion timeout -> emergency stop latched: {e}"
-            )
-
-        except Exception as e:
-            self.get_logger().error(
-                f"{type(e).__name__}: {e}"
-            )
-
+            self.get_logger().info(f"Target received: {target_mm:.2f} mm")
+            move_to_mm(self.inst, target_mm, self.estop_event,
+                       on_position=self._publish_position, on_motion=report_motion)
+            current_mm = read_pnow_mm(self.inst)
+            check_emergency_stop(self.inst, self.estop_event)
+            self._publish_position(current_mm)
+            if abs(current_mm - target_mm) > POSITION_TOLERANCE_MM:
+                raise RuntimeError("Lift target position mismatch")
+            with self.state_lock:
+                if self.estop_event.is_set():
+                    raise EmergencyStopRequested("Emergency stop requested")
+                self._publish_status(request_id, target_mm, "done", current_mm)
+            self.get_logger().info(f"Motion finished: {current_mm:.2f} mm")
+        except Exception as exc:
+            # Preserve stop behavior; also stop on unexpected communication failures.
+            with self.state_lock:
+                self.estop_event.set()
+                self._publish_status(request_id, target_mm, "failed", error=str(exc))
+            self.get_logger().error(f"Motion failed: {type(exc).__name__}: {exc}")
+            try:
+                apply_emergency_stop(self.inst)
+            except Exception as stop_error:
+                self.get_logger().fatal(f"Lift stop not confirmed: {stop_error}")
         finally:
             with self.state_lock:
                 self.busy = False

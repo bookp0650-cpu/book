@@ -2,7 +2,18 @@
 
 from dynamixel_sdk import PortHandler, PacketHandler, COMM_SUCCESS
 import ctypes
+import os
+import threading
+from functools import wraps
 import time
+
+
+def _serialized_io(method):
+    @wraps(method)
+    def guarded(self, *args, **kwargs):
+        with self._io_lock:
+            return method(self, *args, **kwargs)
+    return guarded
 
 
 class Dynamixel:
@@ -48,6 +59,7 @@ class Dynamixel:
         baudrate: int = 57600,
         protocol: float = 2.0,
     ):
+        self._io_lock = threading.RLock()
         self.__DEVICENAME = port
         self.__BAUDRATE = baudrate
         self.__PROTOCOL_VERSION = protocol
@@ -101,6 +113,7 @@ class Dynamixel:
                 f"{context} DXL ERROR: {msg}"
             )
 
+    @_serialized_io
     def _read4(
         self,
         dxl_id: int,
@@ -124,6 +137,7 @@ class Dynamixel:
         # Extended Position / Velocityでは負値があり得る。
         return ctypes.c_int32(val).value
 
+    @_serialized_io
     def _read2(
         self,
         dxl_id: int,
@@ -151,6 +165,7 @@ class Dynamixel:
 
         return int(val)
 
+    @_serialized_io
     def _read2_signed(
         self,
         dxl_id: int,
@@ -178,6 +193,7 @@ class Dynamixel:
 
         return ctypes.c_int16(val).value
 
+    @_serialized_io
     def _write1(
         self,
         dxl_id: int,
@@ -201,6 +217,7 @@ class Dynamixel:
         )
 
 
+    @_serialized_io
     def _write2(
         self,
         dxl_id: int,
@@ -221,6 +238,7 @@ class Dynamixel:
             context=context,
         )
 
+    @_serialized_io
     def _write4(
         self,
         dxl_id: int,
@@ -246,6 +264,7 @@ class Dynamixel:
     # =====================================================
     # Basic
     # =====================================================
+    @_serialized_io
     def ping(self, dxl_id: int) -> int:
         model_number, comm, err = (
             self.__packetHandler.ping(
@@ -278,6 +297,7 @@ class Dynamixel:
             "disable_torque",
         )
 
+    @_serialized_io
     def read_torque_enable(self, dxl_id: int) -> int:
         """Torque Enableレジスタ(64)を読み取る。0=OFF、1=ON。"""
         value, comm, err = self.__packetHandler.read1ByteTxRx(
@@ -294,9 +314,39 @@ class Dynamixel:
 
         return int(value)
 
+    @_serialized_io
     def close_port(self):
         self.__portHandler.closePort()
 
+    @_serialized_io
+    def reconnect_for_stop(self, wait_sec: float = 0.1):
+        """Fresh SDK handlers for fault recovery only; no motion command."""
+        try:
+            self.__portHandler.closePort()
+        except Exception as exc:
+            print(f"[DXL STOP RECOVERY] old port close: {exc}")
+        time.sleep(wait_sec)
+        # /dev/book_hand is a udev alias for the specific FTDI serial.
+        if not os.path.exists(self.__DEVICENAME):
+            raise RuntimeError(f"Device absent: {self.__DEVICENAME}")
+        new_port = PortHandler(self.__DEVICENAME)
+        new_packet = PacketHandler(self.__PROTOCOL_VERSION)
+        try:
+            if not new_port.openPort():
+                raise RuntimeError("Fresh port open failed")
+            if not new_port.setBaudRate(self.__BAUDRATE):
+                raise RuntimeError("Fresh port baudrate failed")
+        except BaseException:
+            try:
+                new_port.closePort()
+            except Exception:
+                pass
+            raise
+        self.__portHandler = new_port
+        self.__packetHandler = new_packet
+        print("[DXL STOP RECOVERY] fresh SDK port opened")
+
+    @_serialized_io
     def reopen_port(
         self,
         wait_sec: float = 0.2,
@@ -508,6 +558,9 @@ class Dynamixel:
 
     def read_profile_velocity(self, dxl_id: int) -> int:
         return self._read4(dxl_id, 112, "read_profile_velocity")
+
+    def read_profile_acceleration(self, dxl_id: int) -> int:
+        return self._read4(dxl_id, 108, "read_profile_acceleration")
 
     def write_profile_velocity(self, dxl_id: int, value: int) -> None:
         self._write4(dxl_id, 112, value, "write_profile_velocity")

@@ -1,0 +1,142 @@
+[ 
+  {
+    "book_name": "寄生獣",
+    "display_name": "文庫版",
+    "SPEC_1": "岩明 均",
+    "SPEC_2": "1",
+    "ISBN_number": "9784062779432",
+    "bookshelf_ID": "1-1-1-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "寄生獣",
+    "display_name": "文庫版",
+    "SPEC_1": "岩明 均",
+    "SPEC_2": "2",
+    "ISBN_number": "9784062779449",
+    "bookshelf_ID": "1-1-1-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "寄生獣",
+    "display_name": "文庫版",
+    "SPEC_1": "岩明 均",
+    "SPEC_2": "3",
+    "ISBN_number": "9784062779593",
+    "bookshelf_ID": "1-1-1-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "寄生獣",
+    "display_name": "文庫版",
+    "SPEC_1": "岩明 均",
+    "SPEC_2": "4",
+    "ISBN_number": "9784062779609",
+    "bookshelf_ID": "1-1-1-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "寄生獣",
+    "display_name": "文庫版",
+    "SPEC_1": "岩明 均",
+    "SPEC_2": "5",
+    "ISBN_number": "9784062779616",
+    "bookshelf_ID": "1-1-1-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "寄生獣",
+    "display_name": "文庫版",
+    "SPEC_1": "岩明 均",
+    "SPEC_2": "6",
+    "ISBN_number": "9784062779623",
+    "bookshelf_ID": "1-1-1-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "寄生獣",
+    "display_name": "文庫版",
+    "SPEC_1": "岩明 均",
+    "SPEC_2": "7",
+    "ISBN_number": "9784062779630",
+    "bookshelf_ID": "1-1-1-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "寄生獣",
+    "display_name": "文庫版",
+    "SPEC_1": "岩明 均",
+    "SPEC_2": "8",
+    "ISBN_number": "9784062779647",
+    "bookshelf_ID": "1-1-1-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "こちら、団地探偵局",
+    "display_name": "角川文庫",
+    "SPEC_1": "赤川次郎",
+    "ISBN_number": "4041497396",
+    "bookshelf_ID": "1-1-1-1",
+    "book_width": "12"
+  },
+  {
+    "book_name": "忙しい花嫁",
+    "display_name": "角川文庫",
+    "SPEC_1": "赤川次郎",
+    "ISBN_number": "404149738",
+    "bookshelf_ID": "1-1-1-1",
+    "book_width": "12"
+  },
+  {
+    "book_name": "招かれた女",
+    "display_name": "角川文庫",
+    "SPEC_1": "赤川次郎",
+    "ISBN_number": "4041497213",
+    "bookshelf_ID": "1-1-1-1",
+    "book_width": "12"
+  },
+  {
+    "book_name": "ロマンティック",
+    "display_name": "角川文庫",
+    "SPEC_1": "赤川次郎",
+    "ISBN_number": "404149737X",
+    "bookshelf_ID": "1-1-1-1",
+    "book_width": "12"
+  },
+  {
+    "book_name": "ダイヤのA",
+    "display_name": "講談社",
+    "SPEC_1": "寺嶋裕二",
+    "SPEC_2": "21",
+    "ISBN_number": "9784063842951",
+    "bookshelf_ID": "1-1-1-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ドラゴンボール",
+    "display_name": "集英社",
+    "SPEC_1": "鳥山 明",
+    "SPEC_2": "33",
+    "ISBN_number": "4088516885",
+    "bookshelf_ID": "1-1-1-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "銀魂",
+    "display_name": "集英社",
+    "SPEC_1": "空知英秋",
+    "SPEC_2": "8",
+    "ISBN_number": "4088738446",
+    "bookshelf_ID": "1-1-1-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "僕の初恋をキミに捧ぐ",
+    "display_name": "小学館",
+    "SPEC_1": "青木琴美",
+    "SPEC_2": "4",
+    "ISBN_number": "409130530X",
+    "bookshelf_ID": "1-1-1-1",
+    "book_width": "14"
+  }
+]

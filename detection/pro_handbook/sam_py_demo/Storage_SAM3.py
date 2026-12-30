@@ -25,6 +25,26 @@ from detection.pro_handbook.sam3_runtime.integration_service_manager import (
     Sam3ServiceSession,
 )
 from detection.pro_handbook.sam3_runtime.service.client import Sam3StorageClient
+from storage.held_book_detector import detect_held_book_method_e
+from storage.config import (
+    STORAGE_GEOMETRY_APPLY_LEGACY_DEPTH_IGNORE,
+    STORAGE_GEOMETRY_CROP_Y_MAX,
+    STORAGE_GEOMETRY_CROP_Y_MIN,
+    STORAGE_GEOMETRY_COORDINATE_TRANSFORM_METHOD,
+    STORAGE_GEOMETRY_DEPTH_FILTER_METHOD,
+    STORAGE_GEOMETRY_PLANE_MIN_INLIERS,
+    STORAGE_GEOMETRY_PLANE_RANSAC_MAX_ITER,
+    STORAGE_GEOMETRY_PLANE_RANSAC_THRESHOLD_M,
+    STORAGE_GEOMETRY_SURFACE_CLEARANCE_M,
+    STORAGE_GEOMETRY_SURFACE_DEPTH_TOL_M,
+    STORAGE_GEOMETRY_SURFACE_GAP_PX,
+    STORAGE_GEOMETRY_SURFACE_SIDE_MARGIN_PX,
+    STORAGE_GEOMETRY_SURFACE_STRIDE,
+    STORAGE_GEOMETRY_USE_PLANE_CORRECTION,
+    STORAGE_TARGET_3D_MODE,
+    STORAGE_TARGET_Y_FROM_SPACE_TOP_PX,
+    storage_geometry_run_kwargs,
+)
 
 
 class _LazyLegacyGeometry:
@@ -48,15 +68,32 @@ HELD_BOOK_MIN_HEIGHT_RATIO = 0.75
 
 @dataclass(frozen=True)
 class HeldBookDetectionConfig:
-    """Select one grasped-book spine by its stable horizontal image position.
+    """Configure held-book identification while retaining the legacy option.
 
-    The X defaults come from deduplicated October 2026 saved captures: known
-    held-book center-X ratios span 0.5266--0.6246 with median 0.5789.  The
-    minimum height is only an auxiliary false-positive guard; top and bottom
-    margins remain diagnostic fields for compatibility and are not gates.
+    ``empirical_region_mad`` is the normal default.  Its reference region was
+    learned from saved 1280x720 images and is an empirical proxy, not a
+    calibrated projection of the physical fixed gripper claw.  Legacy X/height
+    fields remain only for an explicit ``legacy_x_height`` rollback.
     """
 
     enabled: bool = True
+    method: str = "empirical_region_mad"
+    reference_width_px: int = 1280
+    reference_height_px: int = 720
+    reference_region_xyxy: tuple[int, int, int, int] = (682, 300, 691, 500)
+    reference_margin_px: float = 5.0
+    inner_mask_margin_px: float = 3.0
+    minimum_valid_depth_pixels: int = 100
+    maximum_points_per_mask: int = 60
+    minimum_background_masks: int = 2
+    valid_depth_min_m: float = 0.1
+    valid_depth_max_m: float = 1.5
+    plane_minimum_points: int = 30
+    plane_maximum_iterations: int = 4
+    plane_minimum_cutoff_m: float = 0.004
+    plane_rejection_mad_multiplier: float = 3.0
+    mad_k: float = 0.5
+    mad_floor_mm: float = 0.0
     expected_center_x_ratio: float = HELD_BOOK_EXPECTED_CENTER_X_RATIO
     min_center_x_ratio: float = HELD_BOOK_CENTER_X_RATIO_MIN
     max_center_x_ratio: float = HELD_BOOK_CENTER_X_RATIO_MAX
@@ -94,7 +131,7 @@ def _merge_timing_ms(
         timing_sink[name] = timing_sink.get(name, 0.0) + float(value)
 
 
-def detect_held_book_spines(
+def _detect_held_book_spines_legacy(
     spine_instances: InstanceSet,
     config: HeldBookDetectionConfig = DEFAULT_HELD_BOOK_CONFIG,
 ) -> list[dict[str, Any]]:
@@ -207,6 +244,73 @@ def detect_held_book_spines(
             record["reason"] = "held_book_detection_disabled"
         else:
             record["reason"] = "x_position_or_minimum_height_rule_not_matched"
+    return records
+
+
+class HeldBookDetectionUndeterminedError(RuntimeError):
+    """Depth-based identification could not safely decide held vs absent."""
+
+    def __init__(self, summary: dict[str, Any]) -> None:
+        self.summary = summary
+        super().__init__(
+            "held-book detection undetermined: "
+            f"{summary.get('reason', 'unknown_reason')}"
+        )
+
+
+def detect_held_book_spines(
+    spine_instances: InstanceSet,
+    config: HeldBookDetectionConfig = DEFAULT_HELD_BOOK_CONFIG,
+    *,
+    depth_u16: np.ndarray | None = None,
+    intr: Any | None = None,
+    depth_scale: float | None = None,
+    return_summary: bool = False,
+) -> list[dict[str, Any]] | tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Identify at most one held book using the configured detector.
+
+    The normal path supplies aligned raw Depth and camera intrinsics.  A
+    missing input is reported as ``undetermined``; it is never silently
+    interpreted as "held book absent".
+    """
+    method = str(config.method).strip().lower()
+    if method == "legacy_x_height":
+        records = _detect_held_book_spines_legacy(spine_instances, config)
+        selected = [
+            int(item["instance_index"])
+            for item in records
+            if item.get("is_held_book")
+        ]
+        summary = {
+            "method": "legacy_x_height",
+            "status": "detected" if selected else "not_present",
+            "reason": (
+                "legacy_x_height_candidate_selected"
+                if selected
+                else "no_legacy_x_height_candidate"
+            ),
+            "selected_instance_index": selected[0] if selected else None,
+            "candidate_instance_indices": [
+                int(item["instance_index"])
+                for item in records
+                if item.get("is_held_book_candidate")
+            ],
+            "legacy_x_height_gates_used": True,
+        }
+    elif method == "empirical_region_mad":
+        records, summary = detect_held_book_method_e(
+            spine_instances.masks,
+            spine_instances.scores,
+            spine_instances.instance_ids,
+            depth_u16,
+            intr,
+            depth_scale,
+            config,
+        )
+    else:
+        raise ValueError(f"unsupported held-book detection method: {config.method!r}")
+    if return_summary:
+        return records, summary
     return records
 
 
@@ -345,19 +449,35 @@ atexit.register(_close_default_runtime)
 def recognize_storage_space(
     rgb: np.ndarray,
     *,
+    depth_u16: np.ndarray | None = None,
+    intr: Any | None = None,
+    depth_scale: float | None = None,
     runtime: StorageSam3Runtime | None = None,
     spine_instances: InstanceSet | None = None,
     end_instances: InstanceSet | None = None,
     output_dir: str | Path | None = None,
     held_book_config: HeldBookDetectionConfig = DEFAULT_HELD_BOOK_CONFIG,
+    held_book_effects_for_space_candidates: bool = True,
+    held_book_effects_for_ransac: bool = True,
+    held_book_occlusion_policy: str = (
+        storage_recognition.DEFAULT_HELD_BOOK_OCCLUSION_POLICY
+    ),
+    allow_missing_selected_space: bool = False,
     timing_sink: dict[str, float] | None = None,
+    recognition_profile: str | None = None,
+    roi_boundary_mode: str = "front_edge_parallel_v2",
+    enod_geometry_kwargs: dict[str, Any] | None = None,
 ) -> tuple[
     storage_recognition.StorageRecognitionResult,
     InstanceSet,
     InstanceSet,
     dict[str, Any],
 ]:
-    """Run offline recognition with fixed image-left held-book occlusion."""
+    """Normal recognition uses E_noD and the official front-edge ROI by default."""
+    if recognition_profile is None:
+        recognition_profile = "E_noD"
+    if roi_boundary_mode != "vertical" and recognition_profile != "E_noD":
+        raise ValueError("front_edge_parallel ROI requires E_noD recognition")
     image = np.asarray(rgb)
     if image.ndim != 3 or image.shape[2] != 3 or image.dtype != np.uint8:
         raise ValueError(
@@ -450,9 +570,13 @@ def recognize_storage_space(
         }
 
     held_started = time.perf_counter()
-    held_book_detections = detect_held_book_spines(
+    held_book_detections, held_book_summary = detect_held_book_spines(
         spine_instances,
         held_book_config,
+        depth_u16=depth_u16,
+        intr=intr,
+        depth_scale=depth_scale,
+        return_summary=True,
     )
     _add_timing_ms(
         timing_sink,
@@ -466,16 +590,105 @@ def recognize_storage_space(
     }
     inference_metadata["held_book_detection"] = {
         "config": asdict(held_book_config),
+        **held_book_summary,
         "held_book_spine_indices": sorted(held_book_indices),
         "instances": held_book_detections,
     }
-
-    result = storage_recognition.recognize_storage_space(
-        image,
-        spine_instances,
-        end_instances,
-        blocked_book_spine_indices=held_book_indices,
+    print(
+        "[HELD BOOK DETECTION] "
+        f"method={held_book_summary.get('method')}, "
+        f"status={held_book_summary.get('status')}, "
+        f"selected={held_book_summary.get('selected_instance_index')}, "
+        f"candidates={held_book_summary.get('candidate_instance_indices')}, "
+        f"reason={held_book_summary.get('reason')}"
     )
+    candidate_region_distances = {
+        int(item["instance_index"]): item.get("reference_region_distance_px")
+        for item in held_book_detections
+        if item.get("is_held_book_candidate")
+    }
+    candidate_plane_residuals = {
+        int(item["instance_index"]): item.get(
+            "identity_plane_absolute_residual_mm"
+        )
+        for item in held_book_detections
+        if item.get("is_held_book_candidate")
+    }
+    print(
+        "[HELD BOOK DETECTION DIAGNOSTICS] "
+        f"region_distance_px={candidate_region_distances}, "
+        f"plane_residual_mm={candidate_plane_residuals}, "
+        f"background_median_mm={held_book_summary.get('background_residual_median_mm')}, "
+        f"background_mad_mm={held_book_summary.get('background_residual_mad_mm')}, "
+        f"threshold_mm={held_book_summary.get('mad_threshold_mm')}, "
+        f"undetermined_reason={held_book_summary.get('reason') if held_book_summary.get('status') == 'undetermined' else None}"
+    )
+    if held_book_summary.get(
+        "empirical_proxy_region_not_physical_claw_projection"
+    ):
+        print(
+            "[HELD BOOK DETECTION] reference region is an empirical proxy "
+            "from saved images, not a calibrated physical-claw projection; "
+            f"transform={held_book_summary.get('coordinate_transform')}"
+        )
+    if output_dir is not None:
+        storage_recognition.write_json(
+            Path(output_dir) / "held_book_detection.json",
+            inference_metadata["held_book_detection"],
+        )
+    if held_book_summary.get("status") == "undetermined":
+        raise HeldBookDetectionUndeterminedError(held_book_summary)
+
+    space_candidate_held_indices = (
+        held_book_indices
+        if held_book_effects_for_space_candidates
+        else set()
+    )
+    inference_metadata["held_book_application_policy"] = {
+        "detection_executed": bool(held_book_config.enabled),
+        "ransac_point_exclusion_enabled": bool(
+            held_book_config.enabled and held_book_effects_for_ransac
+        ),
+        "space_candidate_occlusion_enabled": bool(
+            held_book_effects_for_space_candidates
+        ),
+        "space_candidate_narrow_width_filter_enabled": bool(
+            held_book_effects_for_space_candidates
+        ),
+        "detected_held_book_spine_indices": sorted(held_book_indices),
+        "ransac_excluded_spine_indices": sorted(
+            held_book_indices if held_book_effects_for_ransac else set()
+        ),
+        "space_candidate_blocked_spine_indices": sorted(
+            space_candidate_held_indices
+        ),
+        "held_book_occlusion_policy": held_book_occlusion_policy,
+    }
+    if recognition_profile == "E_noD":
+        # 嶋崎改良 開始：保存先の1st/2nd/3rdから撮影視点を取得しE_noDに伝達
+        # output_dir は <視点>/<撮影時刻>。視点が不明な呼び出しでは
+        # フォールバックを有効化しない（単視点・任意の保存先への影響を防ぐ）。
+        capture_view = (
+            Path(output_dir).parent.name.lower()
+            if output_dir is not None else None
+        )
+        inference_metadata["capture_view"] = (
+            capture_view if capture_view in {"1st", "2nd", "3rd"} else None
+        )
+        # 嶋崎改良 終了
+        from storage.enod import recognize as recognize_enod
+        result = recognize_enod(image, depth_u16, intr, depth_scale,
+            spine_instances, end_instances, space_candidate_held_indices,
+            inference_metadata, enod_geometry_kwargs or storage_geometry_run_kwargs(),
+            roi_boundary_mode=roi_boundary_mode)
+        inference_metadata["enod_profile"] = result._enod_profile
+    elif recognition_profile == "legacy":
+        result = storage_recognition.recognize_storage_space(
+            image, spine_instances, end_instances,
+            blocked_book_spine_indices=space_candidate_held_indices,
+            held_book_occlusion_policy=held_book_occlusion_policy)
+    else:
+        raise ValueError(f"Unsupported storage recognition profile: {recognition_profile}")
     _merge_timing_ms(timing_sink, result.timings_ms)
     inference_metadata["held_book_occlusion"] = (
         result.held_book_occlusion_metadata
@@ -586,11 +799,8 @@ def recognize_storage_space(
                     min(held_book_indices) if held_book_indices else None
                 ),
                 "held_book_detection": held_book_detections,
-                "held_book_detection_reason": (
-                    "x_position_band_with_minimum_height_rule"
-                    if held_book_indices
-                    else "no_instance_matched"
-                ),
+                "held_book_detection_summary": held_book_summary,
+                "held_book_detection_reason": held_book_summary.get("reason"),
                 "held_book_bbox": (
                     primary_held_book.get("bbox_xyxy")
                     if primary_held_book
@@ -644,7 +854,7 @@ def recognize_storage_space(
                 "inference_metadata": inference_metadata,
             },
         )
-    if result.selected_space_id is None:
+    if result.selected_space_id is None and not allow_missing_selected_space:
         raise RuntimeError("収納スペース候補が見つかりませんでした")
     return result, spine_instances, end_instances, inference_metadata
 
@@ -658,6 +868,285 @@ def _selected_mask_bbox(mask: np.ndarray) -> tuple[int, int, int, int]:
     y0 = int(ys.min())
     y1 = int(ys.max())
     return x0, y0, x1 - x0 + 1, y1 - y0 + 1
+
+
+def selected_space_override_correspondence(
+    recognition: storage_recognition.StorageRecognitionResult,
+    override_mask: np.ndarray,
+) -> dict[str, Any]:
+    """Measure which internal candidate an externally supplied mask denotes."""
+    override = np.asarray(override_mask, dtype=bool)
+    records: list[dict[str, Any]] = []
+    override_area = int(np.count_nonzero(override))
+    for space in recognition.spaces:
+        space_id = int(space["space_id"])
+        candidate = np.asarray(recognition.final_labels == space_id, dtype=bool)
+        intersection = int(np.count_nonzero(candidate & override))
+        union = int(np.count_nonzero(candidate | override))
+        candidate_area = int(np.count_nonzero(candidate))
+        records.append(
+            {
+                "space_id": space_id,
+                "intersection_px": intersection,
+                "union_px": union,
+                "iou": float(intersection / union) if union else 0.0,
+                "override_coverage": (
+                    float(intersection / override_area) if override_area else 0.0
+                ),
+                "candidate_coverage": (
+                    float(intersection / candidate_area) if candidate_area else 0.0
+                ),
+            }
+        )
+    ranked = sorted(
+        records,
+        key=lambda item: (
+            float(item["iou"]),
+            int(item["intersection_px"]),
+            -int(item["space_id"]),
+        ),
+        reverse=True,
+    )
+    best = ranked[0] if ranked else None
+    second = ranked[1] if len(ranked) > 1 else None
+    best_is_unique = bool(
+        best is not None
+        and (
+            second is None
+            or float(best["iou"]) > float(second["iou"])
+            or int(best["intersection_px"]) > int(second["intersection_px"])
+        )
+    )
+    selected_id = recognition.selected_space_id
+    verified = bool(
+        best is not None
+        and int(best["intersection_px"]) > 0
+        and best_is_unique
+        and selected_id is not None
+        and int(best["space_id"]) == int(selected_id)
+    )
+    return {
+        "selected_space_id": selected_id,
+        "best_matching_space_id": (
+            int(best["space_id"]) if best is not None else None
+        ),
+        "best_match_is_unique": best_is_unique,
+        "correspondence_verified": verified,
+        "override_area_px": override_area,
+        "candidate_overlaps": ranked,
+    }
+
+
+def _fix_gt_target_space_before_error_injection(
+    recognition: storage_recognition.StorageRecognitionResult,
+    gt_mask: np.ndarray,
+) -> tuple[storage_recognition.StorageRecognitionResult, dict[str, Any]]:
+    """Fix the operator's GT target to one internal ID before ROC errors.
+
+    Automatic candidate ranking is not the experiment's target selector.  The
+    unique candidate with the largest positive GT overlap is promoted.  When
+    candidate extraction produced no overlapping candidate but the SAM3 ROI is
+    valid, one explicit GT target ID is registered instead.  Artificial masks
+    subsequently retain this ID and never re-run selection.
+    """
+    override = np.asarray(gt_mask, dtype=bool)
+    if recognition.roi is None:
+        raise ValueError("cannot register storage-space GT without a valid ROI")
+    before_id = recognition.selected_space_id
+    correspondence = selected_space_override_correspondence(
+        recognition,
+        override,
+    )
+    best_id = correspondence.get("best_matching_space_id")
+    positive_unique_match = bool(
+        best_id is not None
+        and correspondence.get("best_match_is_unique")
+        and correspondence.get("candidate_overlaps")
+        and int(correspondence["candidate_overlaps"][0]["intersection_px"]) > 0
+    )
+    spaces = [dict(space) for space in recognition.spaces]
+    labels = np.asarray(recognition.final_labels).copy()
+    if positive_unique_match:
+        target_id = int(best_id)
+        selected = next(
+            dict(space)
+            for space in spaces
+            if int(space["space_id"]) == target_id
+        )
+        selected_mask = np.asarray(labels == target_id, dtype=bool)
+        mode = "promoted_unique_overlapping_candidate"
+    else:
+        target_id = max(
+            [int(space["space_id"]) for space in spaces],
+            default=0,
+        ) + 1
+        selected = {
+            "space_id": target_id,
+            "obstacle_pair_id": None,
+            "selection_minimum_candidate_height_px": 0,
+            "selection_eligible": True,
+            "selection_ineligibility_reasons": [],
+            "explicit_operator_gt_target": True,
+        }
+        spaces.append(selected)
+        labels[override] = target_id
+        selected_mask = override.copy()
+        mode = "registered_explicit_gt_target"
+    final_selection = dict(recognition.final_space_selection)
+    final_selection.update(
+        {
+            "automatic_selected_space_id_before_gt": before_id,
+            "selected_space_id": target_id,
+            "selection_source": "operator_storage_space_gt",
+            "gt_target_fixation_mode": mode,
+            "selection_fixed_before_artificial_error": True,
+        }
+    )
+    prepared = replace(
+        recognition,
+        spaces=spaces,
+        final_labels=labels,
+        selected_space=selected,
+        final_space_selection=final_selection,
+        selected_space_id=target_id,
+        selected_space_mask=selected_mask,
+    )
+    verified = selected_space_override_correspondence(prepared, override)
+    verified.update(
+        {
+            "automatic_selected_space_id_before_gt": before_id,
+            "gt_target_space_id": target_id,
+            "gt_target_fixation_mode": mode,
+            "gt_target_fixed_before_artificial_error": True,
+        }
+    )
+    if not verified["correspondence_verified"]:
+        raise ValueError(
+            "failed to fix GT storage space to an internal ID: "
+            f"{verified}"
+        )
+    return prepared, verified
+
+
+def _replace_selected_space_mask_and_metadata(
+    recognition: storage_recognition.StorageRecognitionResult,
+    override_mask: np.ndarray,
+    *,
+    correspondence: dict[str, Any],
+    override_source: str,
+) -> storage_recognition.StorageRecognitionResult:
+    """Replace the frozen candidate's mask and recompute mask-derived fields.
+
+    Candidate/view selection is intentionally not re-run.  The selected ID is
+    retained, while boundaries, bbox, bands, widths, eligibility diagnostics,
+    and the selected candidate score are recalculated from the injected mask.
+    """
+    override = np.asarray(override_mask, dtype=bool)
+    selected_id = recognition.selected_space_id
+    if selected_id is None or recognition.selected_space is None:
+        raise ValueError("cannot inject a mask without a selected storage-space ID")
+    selected_id = int(selected_id)
+    roi = recognition.roi
+    if roi is None:
+        raise ValueError("cannot inject a mask without a recognition ROI")
+
+    labels = np.asarray(recognition.final_labels).copy()
+    labels[labels == selected_id] = 0
+    labels[override] = selected_id
+    bbox = storage_recognition.bbox_xyxy_from_mask(override)
+    if bbox is None:
+        raise ValueError("selected_space_mask_override is empty")
+    x1, y1, x2, y2 = [int(value) for value in bbox]
+    _, roi_y1, _, roi_y2 = [int(value) for value in roi]
+    row_widths = [
+        storage_recognition.maximum_contiguous_width(override[y])
+        for y in range(max(0, roi_y1), min(override.shape[0], roi_y2))
+    ]
+    positive_row_widths = [value for value in row_widths if value > 0]
+    shape_fields = storage_recognition.candidate_shape_width_features(
+        override,
+        roi,
+    )
+    selected = dict(recognition.selected_space)
+    selected.update(shape_fields)
+    selected.update(
+        {
+            "area_px": int(np.count_nonzero(override)),
+            "bbox_xyxy": [x1, y1, x2, y2],
+            "mask_height_px": int(y2 - y1),
+            "mask_width_px": int(x2 - x1),
+            "gap_width_min_px": (
+                int(np.min(positive_row_widths))
+                if positive_row_widths
+                else None
+            ),
+            "gap_width_median_px": (
+                float(np.median(positive_row_widths))
+                if positive_row_widths
+                else None
+            ),
+            "gap_width_max_px": (
+                int(np.max(positive_row_widths))
+                if positive_row_widths
+                else None
+            ),
+            "storage_space_width_px": float(
+                shape_fields["book_bottom_side_width_px"]
+            ),
+            "mask_override_source": override_source,
+            "mask_derived_metadata_recomputed": True,
+            "post_override_candidate_filtering_performed": False,
+        }
+    )
+    minimum_height = int(
+        selected.get("selection_minimum_candidate_height_px", 0) or 0
+    )
+    ineligibility: list[str] = []
+    if int(shape_fields["height_px"]) < minimum_height:
+        ineligibility.append("candidate_height_below_minimum")
+    if float(shape_fields["book_bottom_side_width_px"]) <= 0.0:
+        ineligibility.append("book_bottom_side_width_is_zero")
+    selected["selection_eligible"] = not ineligibility
+    selected["selection_ineligibility_reasons"] = ineligibility
+    selected["selection_score"] = {
+        "book_bottom_side_width_px": float(
+            shape_fields["book_bottom_side_width_px"]
+        ),
+        "book_bottom_minus_top_width_px": float(
+            shape_fields["book_bottom_minus_top_width_px"]
+        ),
+        "area_px": int(selected["area_px"]),
+        "space_id_tie_break": -selected_id,
+    }
+
+    spaces = [
+        selected if int(space["space_id"]) == selected_id else dict(space)
+        for space in recognition.spaces
+    ]
+    final_selection = dict(recognition.final_space_selection)
+    final_selection.update(
+        {
+            "selected_space_id": selected_id,
+            "selection_frozen_before_mask_override": True,
+            "selection_recomputed_after_mask_override": False,
+            "selected_mask_metadata_recomputed_after_override": True,
+            "override_source": override_source,
+            "override_correspondence": correspondence,
+        }
+    )
+    updated = replace(
+        recognition,
+        spaces=spaces,
+        final_labels=labels,
+        selected_space=selected,
+        final_space_selection=final_selection,
+        selected_space_mask=override.copy(),
+    )
+    # dataclasses.replace does not carry the E_noD provenance attached to the
+    # frozen recognition object.  Keep only this non-algorithm metadata here.
+    if hasattr(recognition, "_enod_profile"):
+        updated._enod_profile = recognition._enod_profile
+    return updated
 
 
 def _fit_mask_boundary_x_per_y(
@@ -1060,6 +1549,9 @@ def apply_selected_triangular_space_mask_correction(
         tilted_line_p1=tuple(updated["line_p1"]),
         clip_roi=updated.get("roi"),
     )
+    if updated.get("storage_recognition_method") == "E_noD":
+        from storage.enod import guard_post
+        corrected_mask, correction = guard_post(selected_mask, corrected_mask, correction, updated)
     print(
         "mask correction applied = "
         f"{correction['mask_correction_applied']}"
@@ -1192,28 +1684,9 @@ def apply_selected_triangular_space_mask_correction(
         "selected_space_mask_before",
         "selected_space_mask_after",
     ]
-    final_overlay = image_rgb.copy()
-    final_color = np.asarray(
-        storage_recognition.FINAL_SPACE_COLOR_RGB,
-        dtype=np.float32,
+    final_overlay = storage_recognition.render_final_space_overlay(
+        image_rgb, corrected_mask, (target_x, target_y)
     )
-    final_overlay[corrected_mask] = (
-        (1.0 - storage_recognition.SPACE_ALPHA)
-        * final_overlay[corrected_mask].astype(np.float32)
-        + storage_recognition.SPACE_ALPHA * final_color
-    ).astype(np.uint8)
-    roi_value = updated.get("roi")
-    if roi_value is not None and len(roi_value) == 4:
-        roi_x0, roi_y0, roi_x1, roi_y1 = (
-            int(value) for value in roi_value
-        )
-        cv2.rectangle(
-            final_overlay,
-            (roi_x0, roi_y0),
-            (roi_x1 - 1, roi_y1 - 1),
-            tuple(int(value) for value in storage_recognition.ROI_COLOR_RGB),
-            2,
-        )
     storage_recognition.save_png(
         shot_dir / "final_space_overlay.png",
         final_overlay,
@@ -1369,6 +1842,12 @@ def _save_geometry_debug(
     line_p1: tuple[int, int],
     target_px: tuple[int, int],
 ) -> dict[str, str]:
+    storage_recognition.save_png(
+        output_dir / "final_space_overlay.png",
+        storage_recognition.render_final_space_overlay(
+            rgb, recognition.selected_space_mask, target_px
+        ),
+    )
     base = storage_recognition.draw_selected_space(
         rgb,
         recognition.selected_space,
@@ -1566,6 +2045,10 @@ def calculate_depth_ref_from_roi(
         & (roi_depth_m > DEPTH_REF_MIN_M)
         & (roi_depth_m < DEPTH_REF_MAX_M)
     )
+    from storage.front_edge_roi import SlantedROI
+    if isinstance(roi, SlantedROI):
+        # The bbox is a scan extent; Depth statistics must use the exact ROI.
+        valid &= roi.mask()[y1:y2, x1:x2]
     valid_depth_m = roi_depth_m[valid]
     valid_pixel_count = int(valid_depth_m.size)
     if valid_pixel_count == 0:
@@ -1590,20 +2073,29 @@ def calculate_geometry_from_selected_space(
     recognition: storage_recognition.StorageRecognitionResult,
     *,
     output_dir: str | Path,
-    crop_y_min: int = 120,
-    crop_y_max: int = 400,
-    target_y_from_space_top_px: int = 240,
+    crop_y_min: int = STORAGE_GEOMETRY_CROP_Y_MIN,
+    crop_y_max: int = STORAGE_GEOMETRY_CROP_Y_MAX,
+    target_y_from_space_top_px: int = STORAGE_TARGET_Y_FROM_SPACE_TOP_PX,
     delta_depth_m: float = 0.03,
-    surface_depth_tol_m: float = 0.05,
-    surface_side_margin_px: int = 140,
-    surface_gap_px: int = 5,
-    surface_stride: int = 2,
-    use_plane_correction: bool = True,
-    target_3d_mode: str = "ransac_plane",
-    plane_ransac_threshold_m: float = 0.01,
-    plane_ransac_max_iter: int = 300,
-    plane_min_inliers: int = 30,
-    surface_clearance_m: float = 0.0,
+    surface_depth_tol_m: float = STORAGE_GEOMETRY_SURFACE_DEPTH_TOL_M,
+    surface_side_margin_px: int = STORAGE_GEOMETRY_SURFACE_SIDE_MARGIN_PX,
+    surface_gap_px: int = STORAGE_GEOMETRY_SURFACE_GAP_PX,
+    surface_stride: int = STORAGE_GEOMETRY_SURFACE_STRIDE,
+    use_plane_correction: bool = STORAGE_GEOMETRY_USE_PLANE_CORRECTION,
+    target_3d_mode: str = STORAGE_TARGET_3D_MODE,
+    plane_ransac_threshold_m: float = (
+        STORAGE_GEOMETRY_PLANE_RANSAC_THRESHOLD_M
+    ),
+    plane_ransac_max_iter: int = STORAGE_GEOMETRY_PLANE_RANSAC_MAX_ITER,
+    plane_min_inliers: int = STORAGE_GEOMETRY_PLANE_MIN_INLIERS,
+    surface_clearance_m: float = STORAGE_GEOMETRY_SURFACE_CLEARANCE_M,
+    apply_legacy_depth_ignore: bool = (
+        STORAGE_GEOMETRY_APPLY_LEGACY_DEPTH_IGNORE
+    ),
+    depth_filter_method: str = STORAGE_GEOMETRY_DEPTH_FILTER_METHOD,
+    coordinate_transform_method: str = (
+        STORAGE_GEOMETRY_COORDINATE_TRANSFORM_METHOD
+    ),
     inference_metadata: dict[str, Any] | None = None,
     spine_instances: InstanceSet | None = None,
     end_instances: InstanceSet | None = None,
@@ -1685,23 +2177,47 @@ def calculate_geometry_from_selected_space(
         {},
     )
     if held_detection:
+        held_book_detection_summary = held_detection
         held_book_spine_indices = {
             int(index)
             for index in held_detection.get("held_book_spine_indices", [])
         }
         held_book_detection_records = held_detection.get("instances", [])
     elif spine_instances is not None:
-        held_book_detection_records = detect_held_book_spines(
+        held_book_detection_records, fallback_held_summary = detect_held_book_spines(
             spine_instances,
             held_book_config,
+            depth_u16=depth,
+            intr=intr,
+            depth_scale=depth_scale,
+            return_summary=True,
         )
+        if fallback_held_summary.get("status") == "undetermined":
+            raise RuntimeError(
+                "geometry calculation failed: held-book detection "
+                f"undetermined: {fallback_held_summary.get('reason')}"
+            )
+        held_book_detection_summary = fallback_held_summary
         held_book_spine_indices = {
             int(item["instance_index"])
             for item in held_book_detection_records
             if item.get("is_held_book")
         }
     else:
+        held_book_detection_summary = {
+            "status": "unavailable",
+            "reason": "spine_instances_unavailable",
+        }
         held_book_detection_records = []
+        held_book_spine_indices = set()
+
+    held_application_policy = (inference_metadata or {}).get(
+        "held_book_application_policy",
+        {},
+    )
+    if not bool(
+        held_application_policy.get("ransac_point_exclusion_enabled", True)
+    ):
         held_book_spine_indices = set()
 
     surface_points = np.zeros((0, 3), dtype=np.float32)
@@ -2052,6 +2568,30 @@ def calculate_geometry_from_selected_space(
         "depth_ref_roi": depth_ref_roi,
         "target_depth_m": float(first_target_cam[2]),
         "target_3d_mode": target_3d_mode,
+        "geometry_settings": {
+            "target_y_from_space_top_px": int(target_y_from_space_top_px),
+            "target_3d_mode": target_3d_mode,
+            "crop_y_min": int(crop_y_min),
+            "crop_y_max": int(crop_y_max),
+            "surface_depth_tol_m": float(surface_depth_tol_m),
+            "surface_side_margin_px": int(surface_side_margin_px),
+            "surface_gap_px": int(surface_gap_px),
+            "surface_stride": int(surface_stride),
+            "use_plane_correction": bool(use_plane_correction),
+            "plane_ransac_threshold_m": float(
+                plane_ransac_threshold_m
+            ),
+            "plane_ransac_max_iter": int(plane_ransac_max_iter),
+            "plane_min_inliers": int(plane_min_inliers),
+            "surface_clearance_m": float(surface_clearance_m),
+            "apply_legacy_depth_ignore": bool(
+                apply_legacy_depth_ignore
+            ),
+            "depth_filter_method": str(depth_filter_method),
+            "coordinate_transform_method": str(
+                coordinate_transform_method
+            ),
+        },
         "delta_depth_m": delta_depth_m,
         "crop_y_min": crop_y_min,
         "crop_y_max": crop_y_max,
@@ -2075,13 +2615,29 @@ def calculate_geometry_from_selected_space(
             if held_book_spine_indices
             else None
         ),
-        "held_book_detection_reason": (
-            "x_position_band_with_minimum_height_rule"
-            if held_book_spine_indices
-            else "no_instance_matched"
-        ),
+        "held_book_detection_reason": held_book_detection_summary.get("reason"),
+        "held_book_detection_summary": held_book_detection_summary,
         "held_book_detection": held_book_detection_records,
         "held_book_detection_config": asdict(held_book_config),
+        "held_book_application_policy": (inference_metadata or {}).get(
+            "held_book_application_policy", {}
+        ),
+        "held_book_use_limited_to_ransac_exclusion": bool(
+            not (inference_metadata or {}).get(
+                "held_book_application_policy", {}
+            ).get("space_candidate_occlusion_enabled", True)
+            and (inference_metadata or {}).get(
+                "held_book_application_policy", {}
+            ).get("ransac_point_exclusion_enabled", True)
+        ),
+        "held_book_detection_only": bool(
+            not (inference_metadata or {}).get(
+                "held_book_application_policy", {}
+            ).get("space_candidate_occlusion_enabled", True)
+            and not (inference_metadata or {}).get(
+                "held_book_application_policy", {}
+            ).get("ransac_point_exclusion_enabled", True)
+        ),
         "held_book_bbox": (
             primary_held_book.get("bbox_xyxy") if primary_held_book else None
         ),
@@ -2288,26 +2844,77 @@ def run_from_rgbd(
     runtime: StorageSam3Runtime | None = None,
     spine_instances: InstanceSet | None = None,
     end_instances: InstanceSet | None = None,
-    apply_legacy_depth_ignore: bool = True,
+    precomputed_recognition: (
+        storage_recognition.StorageRecognitionResult | None
+    ) = None,
+    precomputed_inference_metadata: dict[str, Any] | None = None,
+    apply_legacy_depth_ignore: bool = STORAGE_GEOMETRY_APPLY_LEGACY_DEPTH_IGNORE,
     held_book_config: HeldBookDetectionConfig = DEFAULT_HELD_BOOK_CONFIG,
-    crop_y_min: int = 120,
-    crop_y_max: int = 400,
-    target_y_from_space_top_px: int = 240,
+    held_book_effects_for_space_candidates: bool = True,
+    held_book_effects_for_ransac: bool = True,
+    held_book_occlusion_policy: str = (
+        storage_recognition.DEFAULT_HELD_BOOK_OCCLUSION_POLICY
+    ),
+    crop_y_min: int = STORAGE_GEOMETRY_CROP_Y_MIN,
+    crop_y_max: int = STORAGE_GEOMETRY_CROP_Y_MAX,
+    target_y_from_space_top_px: int = STORAGE_TARGET_Y_FROM_SPACE_TOP_PX,
     delta_depth_m: float = 0.03,
-    surface_depth_tol_m: float = 0.05,
-    surface_side_margin_px: int = 140,
-    surface_gap_px: int = 5,
-    surface_stride: int = 2,
-    use_plane_correction: bool = True,
-    target_3d_mode: str = "ransac_plane",
-    plane_ransac_threshold_m: float = 0.01,
-    plane_ransac_max_iter: int = 300,
-    plane_min_inliers: int = 30,
-    surface_clearance_m: float = 0.0,
+    surface_depth_tol_m: float = STORAGE_GEOMETRY_SURFACE_DEPTH_TOL_M,
+    surface_side_margin_px: int = STORAGE_GEOMETRY_SURFACE_SIDE_MARGIN_PX,
+    surface_gap_px: int = STORAGE_GEOMETRY_SURFACE_GAP_PX,
+    surface_stride: int = STORAGE_GEOMETRY_SURFACE_STRIDE,
+    use_plane_correction: bool = STORAGE_GEOMETRY_USE_PLANE_CORRECTION,
+    target_3d_mode: str = STORAGE_TARGET_3D_MODE,
+    plane_ransac_threshold_m: float = (
+        STORAGE_GEOMETRY_PLANE_RANSAC_THRESHOLD_M
+    ),
+    plane_ransac_max_iter: int = STORAGE_GEOMETRY_PLANE_RANSAC_MAX_ITER,
+    plane_min_inliers: int = STORAGE_GEOMETRY_PLANE_MIN_INLIERS,
+    surface_clearance_m: float = STORAGE_GEOMETRY_SURFACE_CLEARANCE_M,
+    depth_filter_method: str = STORAGE_GEOMETRY_DEPTH_FILTER_METHOD,
+    coordinate_transform_method: str = (
+        STORAGE_GEOMETRY_COORDINATE_TRANSFORM_METHOD
+    ),
     timing_sink: dict[str, float] | None = None,
     selected_space_mask_override: np.ndarray | None = None,
+    selected_space_mask_override_source: str = "external_override",
+    selected_space_mask_override_require_correspondence: bool = False,
+    selected_space_mask_override_expected_space_id: int | None = None,
+    recognition_profile: str | None = None,
+    roi_boundary_mode: str = "front_edge_parallel_v2",
 ) -> tuple[float, np.ndarray, dict[str, Any]]:
     """Offline-safe entry point for one already captured and aligned RGB-D set."""
+    if recognition_profile is None:
+        # An already recognized result / artificial-mask contract must not be
+        # silently reranked. Ordinary fresh recognition defaults to E_noD.
+        recognition_profile = (
+            "legacy" if precomputed_recognition is not None
+            or selected_space_mask_override is not None else "E_noD"
+        )
+    if recognition_profile not in {"legacy", "E_noD"}:
+        raise ValueError(f"Unsupported storage recognition profile: {recognition_profile}")
+    if roi_boundary_mode not in {"vertical", "front_edge_parallel", "front_edge_parallel_v2"}:
+        raise ValueError(f"Unsupported ROI boundary mode: {roi_boundary_mode}")
+    if (roi_boundary_mode != "vertical" and recognition_profile != "E_noD"
+            and precomputed_recognition is None):
+        raise ValueError("front_edge_parallel ROI requires E_noD recognition for fresh recognition")
+    geometry_values = dict(locals())
+    enod_geometry_kwargs = {key: geometry_values[key] for key in storage_geometry_run_kwargs()}
+    enod_geometry_kwargs["delta_depth_m"] = delta_depth_m
+    if recognition_profile == "E_noD" and selected_space_mask_override is not None:
+        raise ValueError("Artificial mask overrides belong to the unchanged legacy/ROC profile")
+    if recognition_profile == "E_noD" and precomputed_recognition is not None:
+        if spine_instances is None or end_instances is None or precomputed_inference_metadata is None:
+            raise ValueError("Saved E_noD replay requires exact instances and inference provenance")
+        from storage.enod import recognize as recognize_enod
+        inference = dict(precomputed_inference_metadata)
+        held = inference.get("held_book_application_policy", {}).get("space_candidate_blocked_spine_indices", [])
+        precomputed_recognition = recognize_enod(rgb, depth_u16, intr, depth_scale,
+            spine_instances, end_instances, held, inference, enod_geometry_kwargs,
+            roi_boundary_mode=roi_boundary_mode)
+        inference["enod_profile"] = precomputed_recognition._enod_profile
+        inference["held_book_occlusion"] = precomputed_recognition.held_book_occlusion_metadata
+        precomputed_inference_metadata = inference
     timings = timing_sink if timing_sink is not None else {}
     recognition_total_started = time.perf_counter()
     result: tuple[float, np.ndarray, dict[str, Any]] | None = None
@@ -2359,15 +2966,64 @@ def run_from_rgbd(
                     ),
                 },
             )
-            recognition, spine, ends, inference_metadata = recognize_storage_space(
-                image,
-                runtime=runtime,
-                spine_instances=spine_instances,
-                end_instances=end_instances,
-                output_dir=output_dir,
-                held_book_config=held_book_config,
-                timing_sink=timings,
-            )
+            if precomputed_recognition is None:
+                recognition, spine, ends, inference_metadata = recognize_storage_space(
+                    image,
+                    # Method E was validated with the aligned raw Depth.  The
+                    # legacy geometry-only ignore mask below must not erase the
+                    # empirical-region candidate before held-book identification.
+                    depth_u16=depth_raw,
+                    intr=intr,
+                    depth_scale=depth_scale,
+                    runtime=runtime,
+                    spine_instances=spine_instances,
+                    end_instances=end_instances,
+                    output_dir=output_dir,
+                    held_book_config=held_book_config,
+                    held_book_effects_for_space_candidates=(
+                        held_book_effects_for_space_candidates
+                    ),
+                    held_book_effects_for_ransac=(
+                        held_book_effects_for_ransac
+                    ),
+                    held_book_occlusion_policy=held_book_occlusion_policy,
+                    allow_missing_selected_space=(
+                        selected_space_mask_override is not None
+                        and selected_space_mask_override_source
+                        == "roc_gt_storage_space"
+                    ),
+                    timing_sink=timings,
+                    recognition_profile=recognition_profile,
+                    roi_boundary_mode=roi_boundary_mode,
+                    enod_geometry_kwargs=enod_geometry_kwargs,
+                )
+            else:
+                if spine_instances is None or end_instances is None:
+                    raise ValueError(
+                        "precomputed_recognition requires spine/end instances"
+                    )
+                if precomputed_inference_metadata is None:
+                    raise ValueError(
+                        "precomputed_recognition requires inference metadata"
+                    )
+                recognition = precomputed_recognition
+                spine = spine_instances
+                ends = end_instances
+                inference_metadata = dict(precomputed_inference_metadata)
+                inference_metadata[
+                    "recognition_reused_without_candidate_reselection"
+                ] = True
+            gt_target_correspondence = None
+            if (
+                selected_space_mask_override is not None
+                and selected_space_mask_override_source == "roc_gt_storage_space"
+            ):
+                recognition, gt_target_correspondence = (
+                    _fix_gt_target_space_before_error_injection(
+                        recognition,
+                        np.asarray(selected_space_mask_override, dtype=bool),
+                    )
+                )
             original_prediction_mask = np.asarray(
                 recognition.selected_space_mask, dtype=bool
             )
@@ -2384,20 +3040,65 @@ def run_from_rgbd(
                     )
                 if not np.any(override):
                     raise ValueError("selected_space_mask_override is empty")
-                recognition = replace(
+                correspondence = (
+                    gt_target_correspondence
+                    if gt_target_correspondence is not None
+                    else selected_space_override_correspondence(
+                        recognition,
+                        override,
+                    )
+                )
+                if (
+                    selected_space_mask_override_expected_space_id is not None
+                    and recognition.selected_space_id
+                    != int(selected_space_mask_override_expected_space_id)
+                ):
+                    raise ValueError(
+                        "selected_space_mask_override expected space ID mismatch: "
+                        f"expected={selected_space_mask_override_expected_space_id}, "
+                        f"actual={recognition.selected_space_id}"
+                    )
+                if (
+                    selected_space_mask_override_require_correspondence
+                    and not correspondence["correspondence_verified"]
+                ):
+                    raise ValueError(
+                        "selected_space_mask_override does not correspond to the "
+                        "internally selected storage-space candidate: "
+                        f"{correspondence}"
+                    )
+                recognition = _replace_selected_space_mask_and_metadata(
                     recognition,
-                    selected_space_mask=override.copy(),
+                    override,
+                    correspondence=correspondence,
+                    override_source=selected_space_mask_override_source,
                 )
                 storage_recognition.save_png(
                     output_dir / "artificial_mask_used_for_geometry.png",
                     override.astype(np.uint8) * 255,
                 )
                 inference_metadata = dict(inference_metadata)
-                inference_metadata["roc_artificial_mask_override"] = {
+                override_metadata = {
                     "enabled": True,
+                    "source": selected_space_mask_override_source,
                     "original_area_px": int(original_prediction_mask.sum()),
                     "artificial_area_px": int(override.sum()),
+                    "selected_space_id": recognition.selected_space_id,
+                    "correspondence": correspondence,
+                    "candidate_and_view_selection_recomputed": False,
+                    "mask_derived_candidate_metadata_recomputed": True,
                 }
+                inference_metadata["selected_space_mask_override"] = (
+                    override_metadata
+                )
+                if selected_space_mask_override_source == "roc_artificial_mask":
+                    inference_metadata["roc_artificial_mask_override"] = (
+                        override_metadata
+                    )
+                storage_recognition.write_json(
+                    output_dir / "selected_space_mask_override_metadata.json",
+                    override_metadata,
+                )
             result = calculate_geometry_from_selected_space(
                 image,
                 depth,
@@ -2419,6 +3120,9 @@ def run_from_rgbd(
                 plane_ransac_max_iter=plane_ransac_max_iter,
                 plane_min_inliers=plane_min_inliers,
                 surface_clearance_m=surface_clearance_m,
+                apply_legacy_depth_ignore=apply_legacy_depth_ignore,
+                depth_filter_method=depth_filter_method,
+                coordinate_transform_method=coordinate_transform_method,
                 inference_metadata=inference_metadata,
                 spine_instances=spine,
                 end_instances=ends,
@@ -2484,6 +3188,17 @@ def run_from_rgbd(
         timings["other_ms"] = 0.0
     if result is None:
         raise AssertionError("recognition completed without a result")
+    result[2]["_storage_recognition_result"] = recognition
+    result[2]["_spine_instances"] = spine
+    result[2]["_end_instances"] = ends
+    if hasattr(recognition, "_enod_profile"):
+        result[2]["storage_recognition_method"] = "E_noD"
+        result[2]["enod_profile"] = recognition._enod_profile
+        metadata_path = Path(shot_dir) / "geometry_metadata.json"
+        if metadata_path.exists():
+            persisted = json.loads(metadata_path.read_text(encoding="utf-8"))
+            persisted.update(storage_recognition_method="E_noD", enod_profile=recognition._enod_profile)
+            storage_recognition.write_json(metadata_path, persisted)
     result[2]["recognition_timing_ms"] = dict(timings)
     return result
 
@@ -2532,6 +3247,55 @@ def run_saved_rgbd(
     )
 
 
+def run_saved_rgbd_without_held_book(
+    rgb_path: str | Path,
+    depth_path: str | Path,
+    camera_params_path: str | Path,
+    *,
+    shot_dir: str | Path,
+    runtime: StorageSam3Runtime | None = None,
+    **kwargs: Any,
+) -> tuple[float, np.ndarray, dict[str, Any]]:
+    """One-view SAM3 entry for normal Without-Held-Book evaluation.
+
+    This path is offline-only: it consumes saved RGB-D, starts no camera, ROS,
+    robot, gripper, or spacer, and shares the normal geometry configuration.
+    """
+    forbidden = {
+        "held_book_config",
+        "spine_instances",
+        "end_instances",
+    } & set(kwargs)
+    if forbidden:
+        raise TypeError(
+            "normal Without recognition owns SAM3/held-book inputs; remove: "
+            + ", ".join(sorted(forbidden))
+        )
+    geometry_kwargs = storage_geometry_run_kwargs()
+    overlap = set(geometry_kwargs) & set(kwargs)
+    if overlap:
+        raise TypeError(
+            "normal Without recognition uses shared geometry settings; remove: "
+            + ", ".join(sorted(overlap))
+        )
+    result = run_saved_rgbd(
+        rgb_path,
+        depth_path,
+        camera_params_path,
+        shot_dir=shot_dir,
+        runtime=runtime,
+        held_book_config=HeldBookDetectionConfig(enabled=False),
+        **geometry_kwargs,
+        **kwargs,
+    )
+    result[2]["recognition_route"] = (
+        "normal_one_view_without_held_book_sam3_saved_rgbd"
+    )
+    result[2]["view_selection_performed"] = False
+    result[2]["hardware_motion_executed"] = False
+    return result
+
+
 def run_capture_and_pca_depth_space(
     out_dir: str | Path = "captures_depth_space",
     width: int = 1280,
@@ -2545,28 +3309,38 @@ def run_capture_and_pca_depth_space(
     max_space_width_px: int = 520,
     max_space_area_px: int = 160000,
     min_band_width_px: int = 25,
-    crop_y_min: int = 120,
-    crop_y_max: int = 400,
+    crop_y_min: int = STORAGE_GEOMETRY_CROP_Y_MIN,
+    crop_y_max: int = STORAGE_GEOMETRY_CROP_Y_MAX,
     trim_max_row_width_px: int = 180,
     trim_row_width_ratio_thr: float = 2.0,
     trim_bottom_search_ratio: float = 0.45,
     trim_min_keep_height_px: int = 60,
-    target_y_from_space_top_px: int = 240,
+    target_y_from_space_top_px: int = STORAGE_TARGET_Y_FROM_SPACE_TOP_PX,
     rotate_180: bool = False,
     horizontal_kernel_w: int = 300,
     horizontal_kernel_h: int = 30,
-    surface_depth_tol_m: float = 0.05,
-    surface_side_margin_px: int = 140,
-    surface_gap_px: int = 5,
-    surface_stride: int = 2,
-    use_plane_correction: bool = True,
-    target_3d_mode: str = "ransac_plane",
-    plane_ransac_threshold_m: float = 0.01,
-    plane_ransac_max_iter: int = 300,
-    plane_min_inliers: int = 30,
-    surface_clearance_m: float = 0.0,
-    apply_legacy_depth_ignore: bool = False,
+    surface_depth_tol_m: float = STORAGE_GEOMETRY_SURFACE_DEPTH_TOL_M,
+    surface_side_margin_px: int = STORAGE_GEOMETRY_SURFACE_SIDE_MARGIN_PX,
+    surface_gap_px: int = STORAGE_GEOMETRY_SURFACE_GAP_PX,
+    surface_stride: int = STORAGE_GEOMETRY_SURFACE_STRIDE,
+    use_plane_correction: bool = STORAGE_GEOMETRY_USE_PLANE_CORRECTION,
+    target_3d_mode: str = STORAGE_TARGET_3D_MODE,
+    plane_ransac_threshold_m: float = (
+        STORAGE_GEOMETRY_PLANE_RANSAC_THRESHOLD_M
+    ),
+    plane_ransac_max_iter: int = STORAGE_GEOMETRY_PLANE_RANSAC_MAX_ITER,
+    plane_min_inliers: int = STORAGE_GEOMETRY_PLANE_MIN_INLIERS,
+    surface_clearance_m: float = STORAGE_GEOMETRY_SURFACE_CLEARANCE_M,
+    apply_legacy_depth_ignore: bool = STORAGE_GEOMETRY_APPLY_LEGACY_DEPTH_IGNORE,
+    depth_filter_method: str = STORAGE_GEOMETRY_DEPTH_FILTER_METHOD,
+    coordinate_transform_method: str = (
+        STORAGE_GEOMETRY_COORDINATE_TRANSFORM_METHOD
+    ),
+    recognition_profile: str = "E_noD",
+    roi_boundary_mode: str | None = None,
     held_book_detection_enabled: bool = True,
+    held_book_effects_for_space_candidates: bool = True,
+    held_book_effects_for_ransac: bool = True,
     held_book_min_height_ratio: float = (
         DEFAULT_HELD_BOOK_CONFIG.min_height_ratio
     ),
@@ -2628,8 +3402,20 @@ def run_capture_and_pca_depth_space(
             depth_scale,
             shot_dir=shot_dir,
             runtime=sam3_runtime,
+            recognition_profile=recognition_profile,
+            # Historical legacy capture experiments do not have front-edge
+            # ROI support.  Ordinary E_noD capture uses the official mode.
+            roi_boundary_mode=(
+                roi_boundary_mode if roi_boundary_mode is not None
+                else "vertical" if recognition_profile == "legacy"
+                else "front_edge_parallel_v2"
+            ),
             apply_legacy_depth_ignore=apply_legacy_depth_ignore,
             held_book_config=held_book_config,
+            held_book_effects_for_space_candidates=(
+                held_book_effects_for_space_candidates
+            ),
+            held_book_effects_for_ransac=held_book_effects_for_ransac,
             crop_y_min=crop_y_min,
             crop_y_max=crop_y_max,
             target_y_from_space_top_px=target_y_from_space_top_px,
@@ -2644,6 +3430,8 @@ def run_capture_and_pca_depth_space(
             plane_ransac_max_iter=plane_ransac_max_iter,
             plane_min_inliers=plane_min_inliers,
             surface_clearance_m=surface_clearance_m,
+            depth_filter_method=depth_filter_method,
+            coordinate_transform_method=coordinate_transform_method,
             timing_sink=recognition_detail_timings,
         )
     finally:

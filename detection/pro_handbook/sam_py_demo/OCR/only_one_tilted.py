@@ -117,7 +117,7 @@
 
 #     for name, text in book_texts.items():
 #         combined = " ".join(text) if isinstance(text, (list, tuple)) else str(text)
-#         score = int(fuzz.partial_ratio(query, combined))
+#         score = _safe_similarity_score(query, combined)
 #         all_scores.append({"name": name, "score": score, "text": combined})
 
 #         if score > threshold:
@@ -454,6 +454,16 @@ def match_text_to_mask(
     return book_texts, book_boxes
 
 
+def _safe_similarity_score(query, ocr_text):
+    """Avoid false perfect matches caused by whitespace-only OCR."""
+    query_clean = str(query).strip() if query is not None else ""
+    text_clean = str(ocr_text).strip() if ocr_text is not None else ""
+    if not query_clean or not text_clean:
+        return 0
+    return int(fuzz.partial_ratio(query_clean, text_clean))
+
+
+
 def match_book_name(query, book_texts, shot_dir, threshold=40.0):
     matches = []
     all_scores = []
@@ -504,7 +514,7 @@ def match_book_name_by_angle(
         for angle, text_field, score_field in angle_fields:
             parts = book_texts_by_angle[angle].get(name, [])
             text = " ".join(parts) if isinstance(parts, (list, tuple)) else str(parts)
-            score = int(fuzz.partial_ratio(query, text))
+            score = _safe_similarity_score(query, text)
             row[text_field] = text
             row[score_field] = score
             angle_scores.append((score, angle, text))

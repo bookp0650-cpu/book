@@ -1,24 +1,24 @@
 {
-  "book_width_mm": 15.299137479316288,
-  "raw_roll_rad": 1.7293827533721924,
+  "book_width_mm": 16.237818243782183,
+  "raw_roll_rad": 1.642637014389038,
   "p_xmax_m": [
-    0.03935795559200393,
-    -0.07819155018022733,
-    0.44300002104137093
+    -0.017487287486341107,
+    -0.06962029593039251,
+    0.43200002051889896
   ],
   "p_robot_mm": [
-    526.280163986655,
-    -415.4054711565882,
-    -31.171286894112644
+    517.7635921501342,
+    -470.76849984641535,
+    -20.633548184597895
   ],
-  "shot_dir": "/home/book/pro_book_SAM3/pro_hand_book_python/captures/20260826_162111_live_sam3_refined_sam2_width",
+  "shot_dir": "/home/book/pro_book_SAM3/pro_hand_book_python/captures/retrieval/20261213_141547_live_sam3_refined_sam2_width",
   "capture_pose_for_retry": [
-    263.2435,
-    -450.755493,
-    -51.01363,
+    263.509552,
+    -450.446777,
+    -45.60857,
     -3.12104,
     0.001007,
     3.140004
   ],
-  "first_recognition_robot_y_mm": -415.4054711565882
+  "first_recognition_robot_y_mm": -470.76849984641535
 }

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="ProjectModuleManager">
+    <modules>
+      <module fileurl="file://$PROJECT_DIR$/.idea/pro_hand_book_python.iml" filepath="$PROJECT_DIR$/.idea/pro_hand_book_python.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/pyrealsense2.iml" filepath="$PROJECT_DIR$/.idea/pyrealsense2.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/pyrealsense2@1.iml" filepath="$PROJECT_DIR$/.idea/pyrealsense2@1.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/pyrealsense2@2.iml" filepath="$PROJECT_DIR$/.idea/pyrealsense2@2.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/sam3.iml" filepath="$PROJECT_DIR$/.idea/sam3.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/sam3@1.iml" filepath="$PROJECT_DIR$/.idea/sam3@1.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/sam3@2.iml" filepath="$PROJECT_DIR$/.idea/sam3@2.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/sam3@3.iml" filepath="$PROJECT_DIR$/.idea/sam3@3.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/xarm-python-sdk.iml" filepath="$PROJECT_DIR$/.idea/xarm-python-sdk.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/xarm-python-sdk@1.iml" filepath="$PROJECT_DIR$/.idea/xarm-python-sdk@1.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/xarm-python-sdk@2.iml" filepath="$PROJECT_DIR$/.idea/xarm-python-sdk@2.iml" />
+    </modules>
+  </component>
+</project>

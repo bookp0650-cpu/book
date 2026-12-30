@@ -17,8 +17,12 @@ from xarm7.control.xarm_monitor import XArmMonitor
 # 設定
 # =========================================================
 
-BOOK_CAPTURE = -210.0
+BOOK_CAPTURE = -170
 CONTAINER_TILT_DEG = 13.0
+
+# コンテナ収納用YAMLの最終姿勢Z補正量 [mm]
+# 正: ロボット基準Z方向に高くする / 0: 補正なし
+CONTAINER_Z_OFFSET_MM = 40.0
 
 # コンテナ満杯とみなす累積幅 [mm]
 CONTAINER_FULL_WIDTH_MM = 320.0
@@ -273,6 +277,9 @@ def Move_to_Container(
 
         waypoint_node.reset()
 
+        waypoint_node.speed = 2.0
+        waypoint_node.accel = 2.0
+
         waypoint_node.play_direct(
             CONFIG_DIR
             + "move_to_container_t.yaml"
@@ -388,9 +395,14 @@ def Move_to_Container(
         "CONTAINER_POSITIONING"
     ):
 
-        waypoint_node.play_direct(
-            yaml_path
-        )
+        waypoint_node.speed = 2
+        waypoint_node.accel = 2
+
+        if not waypoint_node.play_direct(
+            yaml_path,
+            final_z_offset_mm=CONTAINER_Z_OFFSET_MM,
+        ):
+            raise RuntimeError(f"Failed to start {yaml_file}")
 
         while not waypoint_node.is_finished():
             time.sleep(0.1)
@@ -433,7 +445,9 @@ def Move_to_Container(
     ):
 
         arm.moveL_z_offset(
-            z_drop
+            z_drop,
+            velocity=150,
+            acceleration=150,
         )
 
     set_stage(

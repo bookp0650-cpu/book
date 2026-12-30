@@ -1,0 +1,21 @@
+{
+  "relation": "w_real=A*w_hat+B; numpy.polyfit(w_hat, w_real, 1)",
+  "current_A": 0.9284,
+  "current_B": -8.7664,
+  "included_ids": [],
+  "excluded": [
+    {
+      "measurement_id": 1,
+      "reasons": [
+        "measurement_incomplete",
+        "arrival_not_confirmed",
+        "missing_measurement",
+        "conditions_not_confirmed"
+      ]
+    }
+  ],
+  "A": null,
+  "B": null,
+  "status": "insufficient_distinct_points",
+  "settings_updated": false
+}

@@ -1,0 +1,40 @@
+{
+  "mode": "normal",
+  "pose_label": "retrieval_pose_test01",
+  "settings": {
+    "GRIPPER_ID": 1,
+    "GRIPPER_CALIB_A": 0.9284,
+    "GRIPPER_CALIB_B": -8.7664,
+    "GRIPPER_CLOSE": 3425,
+    "GRIPPER_FULL_OPEN": 12415,
+    "GRIPPER_BL": 800,
+    "GRIPPER_THETA_0": 0.25268,
+    "GRIPPER_R2S": 651.8986,
+    "GRIPPER_GR": 20,
+    "VELOCITY_THRESHOLD": 20,
+    "POSITION_THRESHOLD": 150,
+    "PORT": "/dev/book_hand",
+    "BAUDRATE": 57600
+  },
+  "formulas": {
+    "normal": "wc=(requested_mm-B)/A; calls production open_until_width(gravity=False)",
+    "calibration": "wc=model_input_mm; no A/B applied",
+    "increment": "int(G*asin((wc+20)/80-theta0)*R+BL)",
+    "goal": "clip(calculation_start_steps+increment, CLOSE, FULL_OPEN); gravity=False",
+    "inverse": "80*(sin((arrival_steps-start_steps-BL)/(R*G))+theta0)-20",
+    "fit": "w_real=A*w_hat+B; numpy.polyfit(w_hat, w_real, 1)",
+    "error": "measured_mm-input_mm; calibration input is UNCALIBRATED model input, not a calibrated real-width request"
+  },
+  "source_provenance": {
+    "/home/book/pro_book_SAM3/pro_hand_book_python/Dynamixel_win_pro_hand_book/HandBook_Retrieval.py": "980343da33d01dedd87efb583765dcc14175d66c900e16e85dbc4f0e9b85a309",
+    "/home/book/pro_book_SAM3/pro_hand_book_python/Dynamixel_win_pro_hand_book/config/Dynamixel_config.yaml": "9142c2418877cddf6a5822dad18d36bcd27147469d95faba8a16055645c44630",
+    "/home/book/pro_book_SAM3/pro_hand_book_python/Dynamixel_win_pro_hand_book/HandBook_Retrieval_calibration.py": "eed2ae47634301126b02b9118dd1bc89c8f2a37b3635fece94b4c7f394bf64fa",
+    "/home/book/pro_book_SAM3/pro_hand_book_python/Dynamixel_win_pro_hand_book/dynamixel_cross_platform.py": "c500210d5f50b2a5a9da7f341a6265a62fdb6fa8e77b52f78874b5cf2dccdeec"
+  },
+  "start_tolerance_steps": 5,
+  "arrival_timeout_s": 5.0,
+  "stable_samples": 3,
+  "gravity": false,
+  "exit_policy": "production torque off and port close; no automatic grasp",
+  "created_at": "2026-12-04T19:52:49.905+09:00"
+}

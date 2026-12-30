@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 
 import json
+import os
+import select
+import threading
 import time
+import urllib.request
 from pathlib import Path
 import math
 import yaml
@@ -57,7 +61,7 @@ class RetrievalListTriggerNode(Node):
         )
         self.declare_parameter(
             "initial_wait_sec",
-            2.0,
+            0.2,
         )
         # 待機状態の繰り返しログは30秒間隔（ROSパラメータで調整可能）
         self.declare_parameter(
@@ -98,17 +102,19 @@ class RetrievalListTriggerNode(Node):
             self.config_path
         )
 
-        master_file = (
-            self.config
-            .get("books", {})
-            .get("master_file")
+        # launch が books.master_file から選んで books.ridai_launch.selected_file に
+        # 書き出した本を読む
+        # （Retrieval_integration_SAM3_ridai_festival.py も同じファイルを読む）
+        ridai_cfg = (
+            (self.config.get("books") or {})
+            .get("ridai_launch") or {}
+        )
+        master_file = ridai_cfg.get(
+            "selected_file",
+            "master_json/master_current.json",
         )
 
-        if not master_file:
-            raise RuntimeError(
-                "Retrieval_integration.yaml に "
-                "books.master_file が設定されていません。"
-            )
+        self.get_logger().info(f"master={master_file}")
 
         master_path = Path(
             str(master_file)
@@ -254,6 +260,35 @@ class RetrievalListTriggerNode(Node):
         )
 
         # ==========================================
+        # 理大祭: Enter で、ロボットとゲーム(ブラウザ)を同時にスタートする
+        #
+        # 環境変数 GAME_HOST (ゲームを動かしているPCのIP)を指定したときだけ有効。
+        #   例: GAME_HOST=192.168.0.103 ros2 launch retrieval_manager retrieval_ridaisai.launch.py
+        #   有効: READY になっても、端末で Enter が押されるまで、1冊目の /shelf_id を送らない
+        #         (=ロボットは動き出さない)。Enter が押されると、ロボットが動き出すと同時に
+        #         ゲームへ /api/begin を送る(ブラウザの抽選とタイマースタート)。
+        #         最後の本まで終わったら、ゲームへ /api/robot_done を送る(ロボットのタイマーが止まる)。
+        #   無効(既定): 従来どおり、READY になったら自動で開始する。
+        # GAME_PORT でゲームのポートを変えられる(既定 8010)。
+        # ==========================================
+        game_host = os.environ.get("GAME_HOST", "").strip()
+        game_port = os.environ.get("GAME_PORT", "").strip() or "8010"
+        self.game_url = (
+            f"http://{game_host}:{game_port}"
+            if game_host
+            else None
+        )
+        self.start_signal = self.game_url is None
+        self.enter_thread_started = False
+        self.game_started = False
+
+        if self.game_url:
+            self.get_logger().info(
+                f"[RIDAI] game={self.game_url} : "
+                "will wait for Enter before the first book."
+            )
+
+        # ==========================================
         # State
         # ==========================================
         self.index = 0
@@ -393,6 +428,62 @@ class RetrievalListTriggerNode(Node):
     # ==================================================
     # READY callback
     # ==================================================
+    def post_game(
+        self,
+        path: str,
+    ):
+        """ゲームへ POST する(別スレッドから呼ぶ)。失敗しても、ロボットの動作には影響しない。"""
+        try:
+            req = urllib.request.Request(
+                self.game_url + path,
+                data=b"{}",
+                method="POST",
+                headers={"Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(req, timeout=3) as r:
+                r.read()
+            self.get_logger().info(
+                f"[RIDAI] game <- {path}: OK"
+            )
+        except Exception as exc:
+            self.get_logger().warn(
+                f"[RIDAI] game <- {path}: FAILED ({exc})"
+            )
+
+    def wait_enter_thread(self):
+        """端末で Enter が押されるまで待ち、押されたらロボットを動かし、ゲームのタイマーも始める。
+        timer_callback を止めないよう、別スレッドで待つ。端末は /dev/tty を直接読む
+        (launch の子プロセスには標準入力が来ないため。統合側の input() と同じ方法)。"""
+        try:
+            with open("/dev/tty") as tty:
+                # 他のログに流されて見失わないよう、Enter が押されるまで 5 秒おきに案内を出す
+                while True:
+                    print("")
+                    print("========================================", flush=True)
+                    print(" 準備完了。この端末で Enter を押すと、", flush=True)
+                    print(" ロボットとタイマーが同時にスタートします", flush=True)
+                    print("========================================", flush=True)
+                    ready, _, _ = select.select([tty], [], [], 5.0)
+                    if ready:
+                        tty.readline()
+                        break
+        except OSError as exc:
+            self.get_logger().warn(
+                f"[RIDAI] /dev/tty を開けないため、Enter を待たずに開始します: {exc}"
+            )
+
+        # ゲームへの通知は別スレッドで同時に(通信の待ちで、ロボットの開始が遅れないように)
+        threading.Thread(
+            target=self.post_game,
+            args=("/api/begin",),
+            daemon=True,
+        ).start()
+        self.game_started = True
+        self.start_signal = True
+        self.get_logger().info(
+            "[RIDAI] Enter received: starting."
+        )
+
     def system_ready_callback(
         self,
         msg: Bool,
@@ -913,6 +1004,14 @@ class RetrievalListTriggerNode(Node):
                 )
                 self.all_done_logged = True
 
+                # 理大祭: 最後の本まで終わったので、ゲームのロボットのタイマーを止める
+                if self.game_started:
+                    threading.Thread(
+                        target=self.post_game,
+                        args=("/api/robot_done",),
+                        daemon=True,
+                    ).start()
+
             return
 
         # ------------------------------------------
@@ -927,6 +1026,19 @@ class RetrievalListTriggerNode(Node):
                     "Waiting for "
                     "/retrieval_system_ready = true"
                 )
+                return
+
+            # 理大祭: 1冊目だけ、端末の Enter を待つ(GAME_HOST 指定時のみ)
+            if (
+                self.index == 0
+                and not self.start_signal
+            ):
+                if not self.enter_thread_started:
+                    self.enter_thread_started = True
+                    threading.Thread(
+                        target=self.wait_enter_thread,
+                        daemon=True,
+                    ).start()
                 return
 
             self.start_current_book()

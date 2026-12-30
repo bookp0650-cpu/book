@@ -428,12 +428,12 @@ def run_barcode_ocr(
 
     # ==========================================
     # barcode OCRだけ解像度を1/2へ
-    # 3840x2160 -> 1920x1080
+    # 1920x1080 -> 960x540
     # ==========================================
     h, w = ocr_img.shape[:2]
 
-    if w > 1920:
-        scale = 1920.0 / float(w)
+    if w > 960:
+        scale = 960.0 / float(w)
 
         ocr_img = cv2.resize(
             ocr_img,

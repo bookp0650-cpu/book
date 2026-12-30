@@ -188,6 +188,27 @@ def barcode_perception(
             gray = img.copy()
 
         # =====================================
+        # 高速認識
+        # 前処理なしで対象バーコードを探索
+        # =====================================
+        if target is not None and target != "":
+            raw_decode_data = decode(gray)
+
+            for barcode_data in raw_decode_data:
+                detected = barcode_data.data.decode(
+                    "utf-8",
+                    errors="replace",
+                ).strip()
+
+                if detected == target:
+                    print(
+                        "[BARCODE FAST] "
+                        "SUCCESS without preprocessing"
+                    )
+                    return "success", barcode_data
+
+        # =====================================
+        # 高速認識失敗時のみ従来の前処理
         # 2. ノイズ除去
         # =====================================
         denoised = cv2.medianBlur(

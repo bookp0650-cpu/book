@@ -1,0 +1,6 @@
+{"timestamp": "2026-12-04T19:53:11.160+09:00", "kind": "operator_confirmed_close"}
+{"timestamp": "2026-12-04T19:53:11.187+09:00", "kind": "explicit_close_send_attempt", "target_steps": 3425}
+{"timestamp": "2026-12-04T19:53:11.363+09:00", "kind": "explicit_close_returned", "result": {"position": 3385, "velocity": 1, "reason": "velocity_stopped", "close_position": 3425, "full_open_position": 12415, "position_threshold": 150, "velocity_threshold": 20}}
+{"timestamp": "2026-12-04T19:53:11.395+09:00", "kind": "arrival_sample", "target_steps": 3425, "position_steps": 3383, "velocity_raw": -1}
+{"timestamp": "2026-12-04T19:53:11.475+09:00", "kind": "arrival_sample", "target_steps": 3425, "position_steps": 3381, "velocity_raw": 0}
+{"timestamp": "2026-12-04T19:53:11.555+09:00", "kind": "arrival_sample", "target_steps": 3425, "position_steps": 3381, "velocity_raw": 0}

@@ -326,7 +326,19 @@ def _depth_and_pca(
     intr,
     depth_scale,
     depth_merge_tolerance_raw,
+    target_height_m=0.075,
+    depth_processing_mode="legacy",
+    depth_quality_config=None,
 ):
+    measured = depth_processing_mode == "measured_only"
+    if measured:
+        from .modules.measured_depth import (clean_depth, spatial_quality,
+            guard_points, guard_target, DepthQualityError, write_json)
+        if mode != "refine_only":
+            raise DepthQualityError("measured_only requires refine_only geometry")
+        depth_raw, valid, _ = clean_depth(depth_raw, depth_scale, depth_quality_config)
+        if not spatial_quality(depth_raw, used_mask, depth_scale, depth_quality_config)["passed"]:
+            raise DepthQualityError("insufficient measured depth before median extraction")
     flatten = mode in {"median_flatten_only", "refine_and_median_flatten"}
     if flatten:
         median = _representative_depth(
@@ -399,16 +411,27 @@ def _depth_and_pca(
             return_info=True,
         )
         depth_mask = used_mask & (depth_median > 0)
+        if measured:
+            depth_median, valid, _ = clean_depth(depth_median, depth_scale, depth_quality_config)
+            depth_mask &= valid
+            np.save(shot_dir / "06_median_selected_depth.npy", depth_median)
+            np.save(shot_dir / "07_pointcloud_input_depth.npy", depth_median)
         points, uv = current._mask_depth_to_points_uv_for_plane_filter(
             depth_mask.astype(np.uint8), depth_median, intr, depth_scale
         )
         colors = color_np[uv[:, 1], uv[:, 0], ::-1].astype(np.uint8)
+        if measured:
+            guard_points(points, config=depth_quality_config)
         _, inliers, ransac_info = current._fit_plane_ransac_open3d_for_spine(
             points, distance_threshold_m=0.008, ransac_n=3, num_iterations=1200
         )
         if not ransac_info.get("used"):
             raise RuntimeError(f"refine_only normal RANSAC failed: {ransac_info}")
         points_for_pca = points[inliers]
+        if measured:
+            guard_points(points, inliers, depth_quality_config)
+            np.save(shot_dir / "08_pca_input_points_m.npy", points_for_pca)
+            write_json(shot_dir / "measured_geometry_quality.json", ransac_info)
         uv_for_pca = uv[inliers]
         colors_for_pca = colors[inliers]
         save_ply_ascii(shot_dir / "pointcloud_sent_to_pca.ply", points_for_pca, colors_for_pca)
@@ -448,12 +471,20 @@ def _depth_and_pca(
     # selected directly at 75 mm from the robust book bottom along pc1.
     old_target_info = find_target_point(points_for_pca)
     old_target = old_target_info.get("target_m")
-    target_info = find_target_point_longitudinal(points_for_pca, pc1)
+    target_info = find_target_point_longitudinal(
+        points_for_pca,
+        pc1,
+        target_height_m=target_height_m,
+    )
     target = target_info.get("target_m")
     if target is None:
         raise RuntimeError(f"target point estimation failed: {target_info}")
     target_index = int(target_info["target_index"])
     target_uv_direct = tuple(int(value) for value in uv_for_pca[target_index])
+    if measured:
+        target_support = guard_target(target, target_uv_direct, uv_for_pca, depth_quality_config)
+        write_json(shot_dir / "measured_geometry_quality.json",
+                   dict(ransac_info, target_neighborhood_measured_points=target_support))
     old_target_uv = None
     if old_target is not None:
         old_target_index = int(
@@ -524,8 +555,17 @@ def run_capture_and_pca_offline_sam3_refined_median_depth(
     depth_scale=None,
     depth_merge_tolerance_raw=30,
     selected_mask_override=None,
+    target_height_m=0.075, 
+    depth_processing_mode="legacy",
+    depth_quality_session=None,
+    ocr_threshold=40,
 ):
     """Run one comparison mode on an existing RGB-D directory."""
+    from .modules.measured_depth import validate_mode, clean_depth, DepthQualityError
+    validate_mode(depth_processing_mode)
+    measured = depth_processing_mode == "measured_only"
+    if measured and (mode != "refine_only" or depth_quality_session is None):
+        raise DepthQualityError("measured_only requires refine_only and a camera quality session")
     if mode not in MODES:
         raise ValueError(f"unsupported mode {mode!r}; expected one of {sorted(MODES)}")
     if mode == "baseline":
@@ -547,7 +587,11 @@ def run_capture_and_pca_offline_sam3_refined_median_depth(
     if depth_raw.shape != color_np.shape[:2]:
         raise ValueError(f"RGB/depth shape mismatch: {color_np.shape}/{depth_raw.shape}")
     if intr is None or depth_scale is None:
+        if measured:
+            raise DepthQualityError("measured_only requires saved actual intrinsics and depth scale")
         intr, depth_scale = stable._intrinsics()
+    if measured:
+        depth_raw, _, _ = clean_depth(depth_raw, depth_scale, depth_quality_session.config)
     current._save_camera_params_json(shot_dir, intr, depth_scale)
     np.save(shot_dir / "after_init_depth_raw.npy", depth_raw)
     _save_depth_visualization(shot_dir / "depth_raw_visualization.png", depth_raw)
@@ -572,11 +616,11 @@ def run_capture_and_pca_offline_sam3_refined_median_depth(
     if ocr_stdout.strip():
         print(ocr_stdout, end="" if ocr_stdout.endswith("\n") else "\n")
     merged = current.merge_ocr_and_masks(
-        query=query, masks=masks, shot_dir=shot_dir, interactive=False, threshold=40
+        query=query, masks=masks, shot_dir=shot_dir, interactive=False, threshold=ocr_threshold
     )
     if not merged.get("results"):
         raise stable.TargetMaskSelectionError(
-            "target OCR similarity did not exceed threshold 40"
+            f"target OCR similarity did not exceed threshold {ocr_threshold}"
         )
     selected_index = int(merged["sel_idx"])
     raw_mask = np.asarray(merged["mask01"], bool)
@@ -665,6 +709,11 @@ def run_capture_and_pca_offline_sam3_refined_median_depth(
         cv2.imwrite(str(shot_dir / "selected_mask_refined_overlay.png"), overlay)
         _write_json(shot_dir / "mask_refinement_result.json", refinement)
 
+    if measured:
+        color_np, depth_raw = depth_quality_session.select(used_mask, color_np)
+        depth_raw, _, _ = clean_depth(depth_raw, depth_scale, depth_quality_session.config)
+        np.save(shot_dir / "after_init_depth_raw.npy", depth_raw)
+        _save_depth_visualization(shot_dir / "depth_raw_visualization.png", depth_raw)
     anchor_source = used_mask if selected_mask_override is not None else raw_mask
     labels_count, labels = cv2.connectedComponents(
         anchor_source.astype(np.uint8), connectivity=8
@@ -684,11 +733,14 @@ def run_capture_and_pca_offline_sam3_refined_median_depth(
         intr=intr,
         depth_scale=float(depth_scale),
         depth_merge_tolerance_raw=depth_merge_tolerance_raw,
+        target_height_m=target_height_m,
+        **(dict(depth_processing_mode=depth_processing_mode,
+                depth_quality_config=depth_quality_session.config) if measured else {}),
     )
     ocr_result = json.loads((shot_dir / "ocr_result.json").read_text(encoding="utf-8"))
     selected_ocr = (ocr_info.get("selected_ocr_polygon") or {}).get("text")
     result = {
-        "success": True,
+        "success": not measured,  # measured-only is finalized after the width quality gate
         "variant": VARIANT,
         "mode": mode,
         "query": query,

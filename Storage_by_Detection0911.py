@@ -72,6 +72,13 @@ UPRIGHT_XARM_D_ROLL_RAD = 0.0
 
 SECOND_CAPTURE_DY_MM = -60.0
 STORAGE_CAPTURE_Z_OFFSET_MM = 0.0
+# Canonical 0911 view-shift motion settings.  These names expose the existing
+# 40/40 literals for dependency validation and ROC reuse without changing the
+# 0911 motion values.
+CAPTURE_SHIFT_VELOCITY_MM_S = 40.0
+CAPTURE_SHIFT_ACCELERATION_MM_S2 = 40.0
+THIRD_CAPTURE_VELOCITY_MM_S = CAPTURE_SHIFT_VELOCITY_MM_S
+THIRD_CAPTURE_ACCELERATION_MM_S2 = CAPTURE_SHIFT_ACCELERATION_MM_S2
 BOOK_PUSH_HEIGHT_MM = 70.0
 
 # 0911 post-recognition depth plan.  The recognized surface is robot X=0 in
@@ -3521,6 +3528,9 @@ def evaluate_storage_space_upper_reach(
     result_metadata: dict[str, Any],
 ) -> dict[str, Any]:
     """Check that the selected space reaches the non-held book-spine tops."""
+    if result_metadata.get("storage_recognition_method") == "E_noD":
+        from storage.analysis import evaluate_storage_space_upper_reach as shared_upper_reach
+        return shared_upper_reach(result_metadata)
     selected_mask = np.asarray(result_metadata.get("selected_space_mask"))
     if selected_mask.ndim != 2 or selected_mask.size == 0:
         raise RuntimeError(
@@ -4491,6 +4501,7 @@ def run_one_storage_cycle(
         TCP_VEL_1,
         TCP_VEL_2,
     )
+    from storage.motion import require_sp_lin_retraction_confirmed
     from detection.pro_handbook.thesis import roc_live
 
     roc_non_grasp = roc_live.storage_non_grasp_active()
@@ -4586,8 +4597,8 @@ def run_one_storage_cycle(
             print("[STORAGE] 1st capture TCP pose =", capture_tcp_pose_1)
             second_capture_move_ret = xarm7.moveL_y_offset(
                 SECOND_CAPTURE_DY_MM,
-                velocity=40,
-                acceleration=40,
+                velocity=CAPTURE_SHIFT_VELOCITY_MM_S,
+                acceleration=CAPTURE_SHIFT_ACCELERATION_MM_S2,
                 asynchronous=True,
             )
             print(
@@ -4651,6 +4662,7 @@ def run_one_storage_cycle(
         print("\n========== STORAGE 1st CAPTURE ==========")
         try:
             first_result = run_capture_and_pca_depth_space(
+                recognition_profile="legacy" if roc_non_grasp else "E_noD",
                 out_dir=first_capture_root,
                 after_capture_callback=move_to_second_capture,
                 show_debug_images=not AUTO_RUN,
@@ -4706,6 +4718,7 @@ def run_one_storage_cycle(
         print("\n========== STORAGE 2nd CAPTURE ==========")
         try:
             second_result = run_capture_and_pca_depth_space(
+                recognition_profile="legacy" if roc_non_grasp else "E_noD",
                 out_dir=second_capture_root,
                 after_capture_callback=None,
                 show_debug_images=not AUTO_RUN,
@@ -4833,8 +4846,8 @@ def run_one_storage_cycle(
 
             third_capture_move_ret = xarm7.moveL_y_offset(
                 third_move_dy_mm,
-                velocity=40,
-                acceleration=40,
+                velocity=THIRD_CAPTURE_VELOCITY_MM_S,
+                acceleration=THIRD_CAPTURE_ACCELERATION_MM_S2,
                 asynchronous=True,
             )
             if third_capture_move_ret != 0:
@@ -4869,6 +4882,7 @@ def run_one_storage_cycle(
             print("\n========== STORAGE 3rd CAPTURE ==========")
             try:
                 third_result = run_capture_and_pca_depth_space(
+                    recognition_profile="legacy" if roc_non_grasp else "E_noD",
                     out_dir=third_capture_root,
                     after_capture_callback=None,
                     show_debug_images=not AUTO_RUN,
@@ -5640,10 +5654,11 @@ def run_one_storage_cycle(
                 f"{ONE_SHOT_SP_LIN_BACK_TIMEOUT_SEC:.1f} sec"
             )
             print("contract_sp_lin_2 start")
-            hand_worker.contract_sp_lin_2(
+            sp_lin_retraction = hand_worker.contract_sp_lin_2(
                 asynchronous=False,
                 timeout_sec=ONE_SHOT_SP_LIN_BACK_TIMEOUT_SEC,
             )
+            require_sp_lin_retraction_confirmed(sp_lin_retraction)
             print("[DEBUG] after one-shot contract_sp_lin_2")
         else:
             time.sleep(SPACER_ROTATION_RESET_BASE_WAIT_SEC)

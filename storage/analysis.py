@@ -505,7 +505,7 @@ def evaluate_physical_bottom_narrowing_rule(
             RECTANGULAR_BOTTLENECK_PERCENTILE
         ),
         "held_book_width_mm": held_book,
-        "held_book_width_source": "TEST_BOOK_WIDTH_MM",
+        "held_book_width_source": "function_argument",
         "physical_width_trend_tolerance_mm": trend_tolerance,
         "bottom_narrowing": bottom_narrowing,
         "bottom_narrowing_width_reject": reject,
@@ -1294,8 +1294,14 @@ def _selected_space_mask_height_px(result_metadata: dict[str, Any]) -> int:
 
 def evaluate_storage_space_upper_reach(
     result_metadata: dict[str, Any],
+    *, ratio: float | None = None,
 ) -> dict[str, Any]:
     """Check that the selected space reaches the non-held book-spine tops."""
+
+    if ratio is None and result_metadata.get("storage_recognition_method") in {"E_noD", "E_noD_gate_baseline"}:
+        from storage.enod import upper_reach
+        return upper_reach(evaluate_storage_space_upper_reach, result_metadata)
+    effective_ratio = STORAGE_SPACE_UPPER_REACH_RATIO if ratio is None else float(ratio)
 
     selected_mask = np.asarray(
         result_metadata.get("selected_space_mask")
@@ -1327,10 +1333,16 @@ def evaluate_storage_space_upper_reach(
     spine_y_max_list: list[int] = []
     spine_height_list: list[int] = []
 
+    ransac_only_held_book_policy = bool(
+        result_metadata.get("held_book_use_limited_to_ransac_exclusion", False)
+    )
     for detection in detections:
         if (
             not isinstance(detection, dict)
-            or detection.get("is_held_book")
+            or (
+                detection.get("is_held_book")
+                and not ransac_only_held_book_policy
+            )
         ):
             continue
 
@@ -1364,7 +1376,7 @@ def evaluate_storage_space_upper_reach(
                 "no non-held book spine is available"
             ),
             "storage_space_upper_reach_ratio": (
-                STORAGE_SPACE_UPPER_REACH_RATIO
+                effective_ratio
             ),
             "storage_space_upper_reach_non_hold_count": 0,
             "storage_space_upper_reach_reference_top_y_px": None,
@@ -1386,7 +1398,7 @@ def evaluate_storage_space_upper_reach(
 
     allowed_gap_px = (
         reference_height_px
-        * (1.0 - STORAGE_SPACE_UPPER_REACH_RATIO)
+        * (1.0 - effective_ratio)
     )
 
     required_y = (
@@ -1406,7 +1418,7 @@ def evaluate_storage_space_upper_reach(
             else "selected space does not reach the required y"
         ),
         "storage_space_upper_reach_ratio": (
-            STORAGE_SPACE_UPPER_REACH_RATIO
+            effective_ratio
         ),
         "storage_space_upper_reach_non_hold_count": (
             non_hold_count

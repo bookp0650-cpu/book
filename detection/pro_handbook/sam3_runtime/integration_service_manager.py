@@ -138,17 +138,26 @@ class Sam3ServiceSession:
                 return last_payload or {}
             time.sleep(1.0)
 
-        self.stop_if_owned()
+        self.stop_if_owned(force=True)
         detail = None if last_payload is None else last_payload.get("error")
         raise TimeoutError(
             f"SAM3 service was not ready within {self.ready_timeout:.0f}s"
             + (f": {detail}" if detail else "")
         )
 
-    def stop_if_owned(self) -> bool:
+    def stop_if_owned(self, force: bool = False) -> bool:
+
+        # 通常終了・保護停止ではSAM3を停止しない
+        if not force:
+            print("[SAM3] keeping service alive")
+            return False
+
+        # 明示的に停止を要求した場合のみ実行
         if not self.started_by_this_process:
             return False
+
         pid_in_file = _read_pid()
+
         if pid_in_file != self.owned_pid:
             print(
                 "[SAM3] PID file no longer matches owned service; "
@@ -157,10 +166,14 @@ class Sam3ServiceSession:
             self.started_by_this_process = False
             self.owned_pid = None
             return False
+
         subprocess.run([str(STOP_SCRIPT)], check=True)
+
         print(f"[SAM3] stopped owned service PID {self.owned_pid}")
+
         self.started_by_this_process = False
         self.owned_pid = None
+
         return True
 
     def __enter__(self):
@@ -168,5 +181,5 @@ class Sam3ServiceSession:
         return self
 
     def __exit__(self, exc_type, exc, traceback):
-        self.stop_if_owned()
+        print("[SAM3] keeping service alive")
         return False

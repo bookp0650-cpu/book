@@ -1,0 +1,435 @@
+[
+  {
+    "book_name": "好きっていいなよ。",
+    "display_name": "講談社",
+    "SPEC_1": "葉月かなえ",
+    "SPEC_2": "7",
+    "ISBN_number": "9784063656558",
+    "bookshelf_ID": "1-1-1-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "女の子の食卓",
+    "display_name": "集英社",
+    "SPEC_1": "志村志保子",
+    "SPEC_2": "4",
+    "ISBN_number": "9784088568300",
+    "bookshelf_ID": "1-1-1-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "働かないおじさんは資本主義を生き延びる術を知っている",
+    "display_name": "光文社新書",
+    "SPEC_1": "侍留啓介",
+    "ISBN_number": "9784334104733",
+    "bookshelf_ID": "1-1-1-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "キングダム",
+    "display_name": "集英社",
+    "SPEC_1": "原泰久",
+    "SPEC_2": "65",
+    "ISBN_number": "9784088923321",
+    "bookshelf_ID": "1-1-1-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "まっすぐにいこう。",
+    "display_name": "集英社",
+    "SPEC_1": "きら",
+    "SPEC_2": "6",
+    "ISBN_number": "9784088483887",
+    "bookshelf_ID": "1-1-1-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "黙",
+    "display_name": "光文社文庫",
+    "SPEC_1": "辻堂魁",
+    "ISBN_number": "9784334795382",
+    "bookshelf_ID": "1-1-1-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "私はおとなしく消え去ることにします",
+    "display_name": "カドカワBOOKS",
+    "SPEC_1": "きりえ",
+    "ISBN_number": "9784047354852",
+    "bookshelf_ID": "1-1-1-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ミシンとナイフ",
+    "display_name": "集英社",
+    "SPEC_1": "志村志保子",
+    "ISBN_number": "9784088485973",
+    "bookshelf_ID": "1-1-1-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "推しの子",
+    "display_name": "集英社",
+    "SPEC_1": "赤坂アカ 横槍メンゴ",
+    "SPEC_2": "1",
+    "ISBN_number": "9784088916507",
+    "bookshelf_ID": "1-1-1-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "鬼滅の刃",
+    "display_name": "集英社",
+    "SPEC_1": "吾峠呼世晴",
+    "SPEC_2": "10",
+    "ISBN_number": "9784088813554",
+    "bookshelf_ID": "1-1-1-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ゴーストハント",
+    "display_name": "講談社漫画文庫",
+    "SPEC_1": "いなだ詩穂",
+    "SPEC_2": "5",
+    "ISBN_number": "9784063704259",
+    "bookshelf_ID": "1-1-2-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "御留山",
+    "display_name": "文春文庫",
+    "SPEC_1": "佐伯泰英",
+    "ISBN_number": "9784167919146",
+    "bookshelf_ID": "1-1-2-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ぼくらの魔女戦記",
+    "display_name": "角川文庫",
+    "SPEC_1": "宗田理",
+    "SPEC_2": "3",
+    "ISBN_number": "9784041602539",
+    "bookshelf_ID": "1-1-2-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "おくれ髪",
+    "display_name": "学研M文庫",
+    "SPEC_1": "辻堂魁",
+    "ISBN_number": "9784059005834",
+    "bookshelf_ID": "1-1-2-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "捨てられた勇者は魔王となりて死に戻る",
+    "display_name": "モンスター文庫",
+    "SPEC_1": "悠島蘭",
+    "SPEC_2": "2",
+    "ISBN_number": "9784575752007",
+    "bookshelf_ID": "1-1-2-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "こちら葛飾区亀有公園前派出所",
+    "display_name": "集英社",
+    "SPEC_1": "秋本治",
+    "SPEC_2": "9",
+    "ISBN_number": "9784088528199",
+    "bookshelf_ID": "1-1-2-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "好きっていいなよ。",
+    "display_name": "講談社",
+    "SPEC_1": "葉月かなえ",
+    "SPEC_2": "6",
+    "ISBN_number": "9784063656374",
+    "bookshelf_ID": "1-1-2-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "SSB-超青春姉弟s(スーパーセイシュンブラザーズ)-",
+    "display_name": "フレックスコミックス",
+    "SPEC_1": "慎本真",
+    "SPEC_2": "11",
+    "ISBN_number": "9784866750330",
+    "bookshelf_ID": "1-1-2-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "はじめの一歩",
+    "display_name": "講談社",
+    "SPEC_1": "森川ジョージ",
+    "SPEC_2": "4",
+    "ISBN_number": "9784063115918",
+    "bookshelf_ID": "1-1-2-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "キングダム",
+    "display_name": "集英社",
+    "SPEC_1": "原泰久",
+    "SPEC_2": "57",
+    "ISBN_number": "9784088915067",
+    "bookshelf_ID": "1-1-2-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "隠密同心",
+    "display_name": "角川文庫",
+    "SPEC_1": "小杉健治",
+    "ISBN_number": "9784041038925",
+    "bookshelf_ID": "1-1-2-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ドラゴンボール",
+    "display_name": "集英社",
+    "SPEC_1": "鳥山明",
+    "SPEC_2": "11",
+    "ISBN_number": "9784088516080",
+    "bookshelf_ID": "1-1-2-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "自殺行き往復切符",
+    "display_name": "角川文庫",
+    "SPEC_1": "赤川次郎",
+    "ISBN_number": "9784041497265",
+    "bookshelf_ID": "1-1-1-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "薄桜鬼雪華録～明～",
+    "display_name": "[B's-LOG文庫]",
+    "SPEC_1": "矢島さら",
+    "ISBN_number": "9784047282957",
+    "bookshelf_ID": "1-1-1-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "手段からの解放",
+    "display_name": "新潮新書",
+    "SPEC_1": "國分功一郎",
+    "ISBN_number": "9784106110726",
+    "bookshelf_ID": "1-1-3-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "はみだし将軍",
+    "display_name": "二見時代小説文庫",
+    "SPEC_1": "麻倉一矢",
+    "ISBN_number": "9784576141756",
+    "bookshelf_ID": "1-1-3-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "浮かぶ城砦",
+    "display_name": "二見時代小説文庫",
+    "SPEC_1": "麻倉一矢",
+    "ISBN_number": "9784576150574",
+    "bookshelf_ID": "1-1-3-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "武蔵坊弁慶",
+    "display_name": "講談社文庫",
+    "SPEC_1": "富田常雄",
+    "SPEC_2": "10",
+    "ISBN_number": "9784061838024",
+    "bookshelf_ID": "1-1-3-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "女の子の食卓",
+    "display_name": "集英社",
+    "SPEC_1": "志村志保子",
+    "SPEC_2": "8",
+    "ISBN_number": "9784088672069",
+    "bookshelf_ID": "1-1-3-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ドラゴンボール",
+    "display_name": "集英社",
+    "SPEC_1": "鳥山明",
+    "SPEC_2": "7",
+    "ISBN_number": "9784088518374",
+    "bookshelf_ID": "1-1-3-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "秋日子かく語りき",
+    "display_name": "角川書店",
+    "SPEC_1": "",
+    "ISBN_number": "9784049240313",
+    "bookshelf_ID": "1-1-3-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "王室教師ハイネ",
+    "display_name": "スクウェア・エニックス",
+    "SPEC_1": "赤井ヒガサ",
+    "SPEC_2": "2",
+    "ISBN_number": "9784757544048",
+    "bookshelf_ID": "1-1-3-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "GIANT KILLING",
+    "display_name": "講談社",
+    "SPEC_1": "ツジトモ",
+    "SPEC_2": "43",
+    "ISBN_number": "9784063886597",
+    "bookshelf_ID": "1-1-3-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "キングダム",
+    "display_name": "集英社",
+    "SPEC_1": "原泰久",
+    "SPEC_2": "58",
+    "ISBN_number": "9784088915999",
+    "bookshelf_ID": "1-1-3-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "こちら葛飾区亀有公園前派出所",
+    "display_name": "集英社",
+    "SPEC_1": "秋本治",
+    "SPEC_2": "55",
+    "ISBN_number": "9784088520971",
+    "bookshelf_ID": "1-1-3-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "てをつなごうよ",
+    "display_name": "集英社",
+    "SPEC_1": "目黒あむ",
+    "SPEC_2": "7",
+    "ISBN_number": "9784088440675",
+    "bookshelf_ID": "1-1-3-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ひるなかの流星",
+    "display_name": "集英社",
+    "SPEC_1": "やまもり三香",
+    "ISBN_number": "9784088454306",
+    "bookshelf_ID": "1-1-3-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "All around TYPE-MOON",
+    "display_name": "角川グループパブリッシング",
+    "SPEC_1": "Bすけ",
+    "ISBN_number": "9784041203989",
+    "bookshelf_ID": "1-1-4-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "人新世の「資本論」",
+    "display_name": "集英社新書",
+    "SPEC_1": "斎藤幸平",
+    "ISBN_number": "9784087211351",
+    "bookshelf_ID": "1-1-4-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "三毛猫ホームズの恐怖館",
+    "display_name": "角川文庫",
+    "SPEC_1": "赤川次郎",
+    "ISBN_number": "9784041497876",
+    "bookshelf_ID": "1-1-4-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "てをつなごうよ",
+    "display_name": "集英社",
+    "SPEC_1": "目黒あむ",
+    "SPEC_2": "6",
+    "ISBN_number": "9784088440088",
+    "bookshelf_ID": "1-1-4-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ラブひな v",
+    "display_name": "講談社",
+    "SPEC_1": "赤松健",
+    "SPEC_2": "14",
+    "ISBN_number": "9784063130706",
+    "bookshelf_ID": "1-1-4-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "思い、思われ、ふり、ふられ",
+    "display_name": "集英社",
+    "SPEC_1": "咲坂伊緒",
+    "SPEC_2": "5",
+    "ISBN_number": "9784088457321",
+    "bookshelf_ID": "1-1-4-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "真代家こんぷれっくす!",
+    "display_name": "小学館",
+    "SPEC_1": "久世みずき",
+    "SPEC_2": "6",
+    "ISBN_number": "9784091375278",
+    "bookshelf_ID": "1-1-4-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "女の子の食卓",
+    "display_name": "集英社",
+    "SPEC_1": "志村志保子",
+    "SPEC_2": "2",
+    "ISBN_number": "9784088566917",
+    "bookshelf_ID": "1-1-4-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "キングダム",
+    "display_name": "集英社",
+    "SPEC_1": "原泰久",
+    "SPEC_2": "59",
+    "ISBN_number": "9784088916590",
+    "bookshelf_ID": "1-1-4-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "好きっていいなよ。",
+    "display_name": "講談社",
+    "SPEC_1": "葉月かなえ",
+    "SPEC_2": "1",
+    "ISBN_number": "9784063655179",
+    "bookshelf_ID": "1-1-4-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "絶叫学級転生",
+    "display_name": "集英社",
+    "SPEC_1": "いしかわえみ",
+    "SPEC_2": "5",
+    "ISBN_number": "9784088674643",
+    "bookshelf_ID": "1-1-4-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "こちら葛飾区亀有公園前派出所",
+    "display_name": "集英社",
+    "SPEC_1": "秋本治",
+    "SPEC_2": "90",
+    "ISBN_number": "9784088526997",
+    "bookshelf_ID": "1-1-4-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "シャーマンキング",
+    "display_name": "集英社",
+    "SPEC_1": "武井宏之",
+    "SPEC_2": "26",
+    "ISBN_number": "9784088735146",
+    "bookshelf_ID": "1-1-4-1",
+    "book_width": "14"
+  }
+]

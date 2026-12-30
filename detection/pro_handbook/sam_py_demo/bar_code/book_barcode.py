@@ -192,30 +192,29 @@ def run_barcode_ocr_once(
 def get_barcode_motion_params(
     lift_height_mm: float,
 ):
-    """
-    リフトが高いほど、
-    バーコード姿勢変更とMoveLを速くする。
-    """
+    h = max(0.0, float(lift_height_mm))
 
-    h = float(lift_height_mm)
+    if h < 500.0:
+        # 500mm未満：従来の比例式
+        ratio = h / 1100.0
 
-    if h >= 400.0:
-        switch_velocity = 1.0
-        switch_acceleration = 2.0
+        switch_velocity = 0.4 + (0.71 - 0.4) * (h / 500.0)
+        switch_acceleration = 0.8 + (1.42 - 0.8) * (h / 500.0)
 
-        movel_velocity = 220.0
-        movel_acceleration = 220.0
+        movel_velocity = 180.0 + (268.0 - 180.0) * (h / 500.0)
+        movel_acceleration = 180.0 + (268.0 - 180.0) * (h / 500.0)
 
     else:
-        switch_velocity = 0.50
-        switch_acceleration = 1.00
+        # 500mm以上：高速設定で一定
+        switch_velocity = 4.0
+        switch_acceleration = 4.0
 
-        movel_velocity = 180.0
-        movel_acceleration = 180.0
+        movel_velocity = 440.0
+        movel_acceleration = 440.0
 
     print(
         "[BARCODE MOTION PARAM] "
-        f"lift_height={h:.1f} mm, "
+        f"height={h:.1f} mm, "
         f"switch_vel={switch_velocity:.2f}, "
         f"switch_acc={switch_acceleration:.2f}, "
         f"movel_vel={movel_velocity:.1f}, "
@@ -228,8 +227,6 @@ def get_barcode_motion_params(
         movel_velocity,
         movel_acceleration,
     )
-
-
 
 def decoded_to_dict_safe(d) -> dict:
     """barcode SDKのdecoded要素を、安全にJSON化できるdictへ変換する"""
@@ -273,6 +270,7 @@ def decoded_to_dict_safe(d) -> dict:
 
 BarcodeStatus = Literal[
     "success",
+    "skipped",
     "wrong_barcode",
     "no_barcode",
     "error",
@@ -291,6 +289,7 @@ def book_barcode_sequence(
     arm: XArm7,
     lift_height_mm: float,
     stage_callback=None,
+    skip_barcode: bool = False,
 ) -> tuple[BarcodeStatus, ContainerSide]:
     """
     左面のバーコードを撮影する。
@@ -303,6 +302,9 @@ def book_barcode_sequence(
     tuple[BarcodeStatus, ContainerSide]
 
     barcode_status:
+        "skipped"
+            撮影・認識を省略し、左面撮影姿勢まで移動した
+
         "success"
             指定バーコードと一致
 
@@ -499,7 +501,7 @@ def book_barcode_sequence(
                 barcode_perception(
                     barcode_number_input,
                     color_frame,
-                    debug_dir=preprocess_dir,
+                    debug_dir=None,
                 )
             )
 
@@ -710,12 +712,55 @@ def book_barcode_sequence(
     try:
 
         # ==================================
+        # バーコード認識スキップモード
+        # 左側撮影姿勢への移動は必ず実行する。
+        # ==================================
+        if skip_barcode:
+            set_stage("BOOK_BARCODE_START")
+            print("[book barcode] skip recognition; move to left barcode pose")
+
+            (
+                switch_velocity,
+                switch_acceleration,
+                movel_velocity,
+                movel_acceleration,
+            ) = get_barcode_motion_params(lift_height_mm)
+
+            arm.switch_gripper_pose(
+                BOOK_BARCODE_1,
+                velocity=switch_velocity,
+                acceleration=switch_acceleration,
+            )
+
+            arm.moveL_relative(
+                [-80.0, 610.0, 55.0, 0.0, 0.0, 0.0],
+                velocity=movel_velocity,
+                acceleration=movel_acceleration,
+            )
+
+            set_stage("BOOK_BARCODE_SKIPPED")
+            payload = {
+                "timestamp": ts,
+                "barcode_number_input": str(barcode_number_input).strip(),
+                "final_barcode_status": "skipped",
+                "container_side": "left",
+                "barcode_identification": False,
+                "side_results": {},
+                "skip_barcode": True,
+            }
+            log_path.write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            return "skipped", "left"
+
+        # ==================================
         # Depstechを先に起動
         # アーム移動中も常時readする
         # ==================================
         camera = DepstechStream(
-            width=3840,
-            height=2160,
+            width=1920,
+            height=1080,
             fps=30,
             buffer_size=5,
         )
@@ -1057,6 +1102,9 @@ def find_book_by_isbn(
 
     return matches[0]
 
+    
+class BarcodeNotFoundError(RuntimeError):
+    pass
 
 def identify_book_isbn_at_current_pose(
     books_master,
@@ -1330,7 +1378,7 @@ def identify_book_isbn_at_current_pose(
 
 
         if len(found) == 0:
-            raise RuntimeError(
+            raise BarcodeNotFoundError(
                 "PP-OCRv5でもJSON内ISBNを"
                 "特定できませんでした"
             )
@@ -1409,6 +1457,8 @@ def main():
             barcode_number_input=barcode_number_input,
             shot_dir=shot_dir,
             arm=arm,
+            lift_height_mm=400.0,
+            skip_barcode=False,
         )
 
         barcode_status, container_side = result

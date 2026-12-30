@@ -98,7 +98,10 @@ T = TypeVar("T")
 
 # Workerと共有するDynamixel通信ロック（同一プロセス内）
 _DXL_IO_LOCK = threading.RLock()
-
+# 把持完了後の位置保持時間 [sec]（非同期）
+# 0.0: 従来通り、把持直後にTorque OFF
+GRASP_HOLD_SEC = 3.0
+_GRASP_HOLD_TIMER: threading.Timer | None = None
 
 def set_dxl_io_lock(lock: threading.RLock) -> None:
     """同一Dynamixel接続を使うモジュールと排他ロックを共有する。"""
@@ -184,6 +187,62 @@ def _dxl_retry(
         f"{label} failed after {retries} attempts: "
         f"{last_error}"
     ) from last_error
+
+
+# =========================================================
+# 把持位置の非同期保持（既存通信ロックを共用）
+# =========================================================
+def _cancel_grasp_hold() -> None:
+    """新しいグリッパ指令の前に、古いTorque OFF予約を無効化する。"""
+    global _GRASP_HOLD_TIMER
+    with _DXL_IO_LOCK:
+        timer = _GRASP_HOLD_TIMER
+        _GRASP_HOLD_TIMER = None
+        if timer is not None:
+            timer.cancel()
+
+
+def _start_grasp_hold(dxl: Dynamixel, hold_pos: int) -> None:
+    """現在位置を保持し、待機せずに戻る。指定時間後にTorque OFF。"""
+    global _GRASP_HOLD_TIMER
+    hold_sec = float(GRASP_HOLD_SEC)
+    if not math.isfinite(hold_sec) or hold_sec < 0.0:
+        raise ValueError("GRASP_HOLD_SEC must be finite and non-negative")
+
+    with _DXL_IO_LOCK:
+        _cancel_grasp_hold()
+        if hold_sec == 0.0:
+            dxl.disable_torque(GRIPPER_ID)
+            return
+
+        # 全閉位置の指令を、把持を検出した位置に置き換える。
+        dxl.write_position(GRIPPER_ID, int(hold_pos))
+
+        def release() -> None:
+            global _GRASP_HOLD_TIMER
+            with _DXL_IO_LOCK:
+                # cancel()と実行開始が競合しても、古い予約は実行しない。
+                if _GRASP_HOLD_TIMER is not timer:
+                    return
+                try:
+                    # 別の処理が目標位置を変更していたら、勝手にOFFしない。
+                    goal = int(dxl._read4(GRIPPER_ID, 116, "grasp_hold_goal"))
+                    if goal != int(hold_pos):
+                        print(f"[GRASP HOLD] release skipped: goal changed to {goal}", flush=True)
+                        return
+                    dxl.disable_torque(GRIPPER_ID)
+                    print("[GRASP HOLD] completed: torque OFF", flush=True)
+                except Exception as exc:
+                    # 非同期エラーは元のgrasp()へ返せない。停止・確認が必要。
+                    print(f"[GRASP HOLD ERROR] Torque OFF not confirmed: {exc}", flush=True)
+                finally:
+                    _GRASP_HOLD_TIMER = None
+
+        timer = threading.Timer(hold_sec, release)
+        timer.daemon = True
+        _GRASP_HOLD_TIMER = timer
+        timer.start()
+        print(f"[GRASP HOLD] position={hold_pos}, time={hold_sec:.1f}s, asynchronous=True", flush=True)
 
 
 # =========================================================
@@ -930,6 +989,8 @@ def _recover_dynamixel_object_with_ping(
 ) -> Dynamixel:
     """通常リトライで戻らないDynamixel通信を段階的に復旧する。"""
 
+    _cancel_grasp_hold()
+
     print(
         "[DXL LONG RECOVERY] "
         f"starting: context={context}"
@@ -1150,6 +1211,8 @@ def _recover_dynamixel_object_with_ping(
 def init_dynamixels() -> Dynamixel:
     """Dynamixel通信を初期化して操作オブジェクトを返す。"""
 
+    _cancel_grasp_hold()
+
     dxl = Dynamixel(
         port=PORT,
         baudrate=BAUDRATE,
@@ -1251,6 +1314,8 @@ def init_dynamixels() -> Dynamixel:
 # =========================================================
 def open_servo_key(dxl: Dynamixel) -> None:
     """キーボード操作でグリッパ目標位置を調整する。"""
+
+    _cancel_grasp_hold()
 
     kb = kbhit.KBHit()
 
@@ -1368,6 +1433,8 @@ def open_until_width(
         現在有効な Dynamixel オブジェクト。
         通信復旧時には新しく生成したオブジェクトが返る。
     """
+
+    _cancel_grasp_hold()
 
     requested_width = float(width)
 
@@ -1580,12 +1647,15 @@ def grasp(
     - 50 ms間隔で監視する
     - 停止検出後に read_position() を1回だけ行う
     - PWMは読まない
+    - 把持後は現在位置を非同期保持し、指定時間後にTorque OFF
     """
 
     if timeout_sec <= 0:
         raise ValueError(
             f"timeout_sec must be > 0: {timeout_sec}"
         )
+
+    _cancel_grasp_hold()
 
     try:
         _dxl_retry(
@@ -1659,6 +1729,13 @@ def grasp(
             "position": int(last_position),
             "velocity": int(last_velocity),
             "reason": completion_reason,
+            # Diagnostic limits allow callers to distinguish a physical
+            # obstruction from an actual full close.  This adds evidence only;
+            # it does not alter commands, monitoring, torque, or recovery.
+            "close_position": int(GRIPPER_CLOSE),
+            "full_open_position": int(GRIPPER_FULL_OPEN),
+            "position_threshold": int(POSITION_THRESHOLD),
+            "velocity_threshold": int(VELOCITY_THRESHOLD),
         }
 
         print(
@@ -1668,20 +1745,18 @@ def grasp(
             f"reason={result['reason']}"
         )
 
-        # 把持後はTorque OFF
-        _dxl_retry(
-            "disable_torque(grasp_complete)",
-            lambda: dxl.disable_torque(
-                GRIPPER_ID
-            ),
-            dxl=dxl,
-            retries=1,
-        )
-
+        # 現在位置を保持。3秒間待たず、引き抜き処理に進む。
+        _start_grasp_hold(dxl, int(last_position))
         return result
 
-    except Exception:
-        # 通信異常時に追加の電圧readは行わない
+    except BaseException:
+        # 把持指令・保持開始が失敗した場合は可能な限りTorque OFF。
+        _cancel_grasp_hold()
+        try:
+            with _DXL_IO_LOCK:
+                dxl.disable_torque(GRIPPER_ID)
+        except Exception as exc:
+            print(f"[GRASP HOLD ERROR] cleanup torque OFF failed: {exc}", flush=True)
         raise
 
 
@@ -1707,6 +1782,8 @@ def open_until_full(
         raise ValueError(
             f"timeout_sec must be > 0: {timeout_sec}"
         )
+
+    _cancel_grasp_hold()
 
     print("gripper open until full")
 
@@ -1841,6 +1918,8 @@ def open_until_full(
 # 単体試験
 # =========================================================
 def _cleanup_dynamixel(dxl: Dynamixel | None) -> None:
+    _cancel_grasp_hold()
+
     if dxl is None:
         return
 

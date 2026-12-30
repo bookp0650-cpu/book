@@ -1,0 +1,431 @@
+[
+  {
+    "book_name": "好きっていいなよ。",
+    "display_name": "講談社",
+    "SPEC_1": "葉月かなえ",
+    "SPEC_2": "4",
+    "ISBN_number": "9784063655858",
+    "bookshelf_ID": "1-3-1-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "アメリカはなぜ日本より豊かなのか?",
+    "display_name": "幻冬舎新書",
+    "SPEC_1": "野口悠紀雄",
+    "ISBN_number": "9784344987432",
+    "bookshelf_ID": "1-3-1-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "シン・日本の経営",
+    "display_name": "日経BPマーケティング",
+    "SPEC_1": "SchaedeUlrike1962- 渡部典子",
+    "ISBN_number": "9784296118779",
+    "bookshelf_ID": "1-3-1-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "20世紀少年",
+    "display_name": "小学館",
+    "SPEC_1": "浦沢直樹",
+    "SPEC_2": "2",
+    "ISBN_number": "9784091855329",
+    "bookshelf_ID": "1-3-1-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "緋色の欠片. 2の章",
+    "display_name": "ビーズログ文庫",
+    "SPEC_1": "水澤なな 藤澤経清",
+    "ISBN_number": "9784757737419",
+    "bookshelf_ID": "1-3-1-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "王様ランキング",
+    "display_name": "KADOKAWA",
+    "SPEC_1": "十日草輔",
+    "SPEC_2": "18",
+    "ISBN_number": "9784047377424",
+    "bookshelf_ID": "1-3-1-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "世界の中心で、愛をさけぶ",
+    "display_name": "小学館",
+    "SPEC_1": "一井かずみ",
+    "ISBN_number": "9784091382733",
+    "bookshelf_ID": "1-3-1-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ラストイニング",
+    "display_name": "小学館",
+    "SPEC_1": "中原裕",
+    "SPEC_2": "32",
+    "ISBN_number": "9784091842459",
+    "bookshelf_ID": "1-3-1-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "江戸の怪談",
+    "display_name": "[静山社文庫]",
+    "SPEC_1": "にほんの歴史楽会",
+    "ISBN_number": "9784863892170",
+    "bookshelf_ID": "1-3-1-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ちょうどいいブスのススメ",
+    "display_name": "主婦の友社",
+    "SPEC_1": "山﨑ケイ",
+    "ISBN_number": "9784074312955",
+    "bookshelf_ID": "1-3-1-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "佐賀のがばいばあちゃん",
+    "display_name": "徳間文庫",
+    "SPEC_1": "島田洋七",
+    "ISBN_number": "9784198920005",
+    "bookshelf_ID": "1-3-1-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "青紬の女",
+    "display_name": "徳間文庫",
+    "SPEC_1": "辻堂魁",
+    "ISBN_number": "9784198941147",
+    "bookshelf_ID": "1-3-1-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "妖怪大戦争",
+    "display_name": "角川文庫",
+    "SPEC_1": "荒俣宏",
+    "ISBN_number": "9784041690383",
+    "bookshelf_ID": "1-3-1-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "「レ・ミゼラブル」百六景",
+    "display_name": "文春文庫",
+    "SPEC_1": "鹿島茂",
+    "ISBN_number": "9784167590062",
+    "bookshelf_ID": "1-3-2-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "アオハライド",
+    "display_name": "集英社",
+    "SPEC_1": "咲坂伊緒",
+    "SPEC_2": "13",
+    "ISBN_number": "9784088453897",
+    "bookshelf_ID": "1-3-2-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "てをつなごうよ",
+    "display_name": "集英社",
+    "SPEC_1": "目黒あむ",
+    "SPEC_2": "8",
+    "ISBN_number": "9784088441382",
+    "bookshelf_ID": "1-3-2-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "スターダスト★ウインク",
+    "display_name": "集英社",
+    "SPEC_1": "春田なな",
+    "SPEC_2": "11",
+    "ISBN_number": "9784088672687",
+    "bookshelf_ID": "1-3-2-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "思い、思われ、ふり、ふられ",
+    "display_name": "集英社",
+    "SPEC_1": "咲坂伊緒",
+    "SPEC_2": "6",
+    "ISBN_number": "9784088458045",
+    "bookshelf_ID": "1-3-2-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "沈黙の艦隊",
+    "display_name": "講談社",
+    "SPEC_1": "かわぐちかいじ",
+    "SPEC_2": "31",
+    "ISBN_number": "9784063284652",
+    "bookshelf_ID": "1-3-2-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "はじめの一歩",
+    "display_name": "講談社",
+    "SPEC_1": "森川ジョージ",
+    "SPEC_2": "8",
+    "ISBN_number": "9784063116588",
+    "bookshelf_ID": "1-3-2-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "推しの子",
+    "display_name": "集英社",
+    "SPEC_1": "赤坂アカ 横槍メンゴ",
+    "SPEC_2": "2",
+    "ISBN_number": "9784088917177",
+    "bookshelf_ID": "1-3-2-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ダイヤのA",
+    "display_name": "講談社",
+    "SPEC_1": "寺嶋裕二",
+    "SPEC_2": "22",
+    "ISBN_number": "9784063843453",
+    "bookshelf_ID": "1-3-2-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "Another. 4th period",
+    "display_name": "角川グループパブリッシング ",
+    "SPEC_1": "清原紘",
+    "ISBN_number": "9784041200445",
+    "bookshelf_ID": "1-3-2-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "キングダム",
+    "display_name": "集英社",
+    "SPEC_1": "原泰久",
+    "SPEC_2": "64",
+    "ISBN_number": "9784088922164",
+    "bookshelf_ID": "1-3-2-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "「指示通り」ができない人たち",
+    "display_name": "日経BPマーケティング",
+    "SPEC_1": "榎本博明",
+    "ISBN_number": "9784296119868",
+    "bookshelf_ID": "1-3-2-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "喰う寝るふたり住むふたり",
+    "display_name": "徳間書店",
+    "SPEC_1": "日暮キノコ",
+    "SPEC_2": "5",
+    "ISBN_number": "9784199802607",
+    "bookshelf_ID": "1-3-3-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "モンキーターン",
+    "display_name": "小学館",
+    "SPEC_1": "河合克敏",
+    "SPEC_2": "8",
+    "ISBN_number": "9784091251688",
+    "bookshelf_ID": "1-3-3-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "王子様には毒がある。",
+    "display_name": "講談社",
+    "SPEC_1": "柚月純",
+    "SPEC_2": "05",
+    "ISBN_number": "9784063921168",
+    "bookshelf_ID": "1-3-3-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ローウェル骨董店の事件簿",
+    "display_name": "角川グループパブリッシング",
+    "SPEC_1": "椹野道流",
+    "ISBN_number": "9784041103593",
+    "bookshelf_ID": "1-3-3-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ドラゴンボール",
+    "display_name": "集英社",
+    "SPEC_1": "鳥山明",
+    "SPEC_2": "10",
+    "ISBN_number": "9784088518404",
+    "bookshelf_ID": "1-3-3-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "秘密警察ホームズ",
+    "display_name": "小学館",
+    "SPEC_1": "犬木栄治1971- 立神敦",
+    "SPEC_2": "3",
+    "ISBN_number": "9784091425034",
+    "bookshelf_ID": "1-3-3-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "君に届け",
+    "display_name": "集英社",
+    "SPEC_1": "下川香苗1964- 椎名軽穂",
+    "ISBN_number": "9784087805383",
+    "bookshelf_ID": "1-3-3-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "僕等がいた",
+    "display_name": "小学館",
+    "SPEC_1": "小畑友紀",
+    "SPEC_2": "15",
+    "ISBN_number": "9784091337986",
+    "bookshelf_ID": "1-3-3-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "GIANT KILLING",
+    "display_name": "講談社",
+    "SPEC_1": "ツジトモ",
+    "SPEC_2": "44",
+    "ISBN_number": "9784063886948",
+    "bookshelf_ID": "1-3-3-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "あたしンち",
+    "display_name": "メディアファクトリー",
+    "SPEC_1": "けらえいこ",
+    "SPEC_2": "8",
+    "ISBN_number": "9784840106146",
+    "bookshelf_ID": "1-3-3-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "うしおととら",
+    "display_name": "小学館",
+    "SPEC_1": "藤田和日郎",
+    "SPEC_2": "4",
+    "ISBN_number": "9784091224842",
+    "bookshelf_ID": "1-3-3-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "聖・おにいさん",
+    "display_name": "講談社",
+    "SPEC_1": "中村光",
+    "SPEC_2": "1",
+    "ISBN_number": "9784063726626",
+    "bookshelf_ID": "1-3-4-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "あるニセ占い師の告白",
+    "display_name": "フォレスト出版",
+    "SPEC_1": "石井裕之",
+    "ISBN_number": "9784894513501",
+    "bookshelf_ID": "1-3-4-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "田舎のポルシェ",
+    "display_name": "文春文庫",
+    "SPEC_1": "篠田節子 著",
+    "ISBN_number": "9784167921132",
+    "bookshelf_ID": "1-3-4-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "シャーマンキング",
+    "display_name": "集英社",
+    "SPEC_1": "武井宏之",
+    "SPEC_2": "19",
+    "ISBN_number": "9784088732749",
+    "bookshelf_ID": "1-3-4-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "欺きの訴",
+    "display_name": "光文社文庫",
+    "SPEC_1": "小杉健治",
+    "ISBN_number": "9784334790301",
+    "bookshelf_ID": "1-3-4-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "松山屋人情世直し帖",
+    "display_name": "時代小説文庫 : こ－６－４７",
+    "SPEC_1": "小杉 健治",
+    "SPEC_2": "１",
+    "ISBN_number": "9784758447935",
+    "bookshelf_ID": "1-3-4-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "仕舞屋侍",
+    "display_name": "徳間文庫",
+    "SPEC_1": "辻堂魁",
+    "ISBN_number": "9784198937966",
+    "bookshelf_ID": "1-3-4-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "織田シナモン信長",
+    "display_name": "コアミックス",
+    "SPEC_1": "目黒川うな",
+    "SPEC_2": "9",
+    "ISBN_number": "9784867202036",
+    "bookshelf_ID": "1-3-3-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "明智少年の華麗なる事件簿",
+    "display_name": "講談社",
+    "SPEC_1": "さとうふみや",
+    "ISBN_number": "9784063342802",
+    "bookshelf_ID": "1-3-3-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "街道をゆく",
+    "display_name": "朝日文芸文庫",
+    "SPEC_1": "司馬遼太郎",
+    "SPEC_2": "37",
+    "ISBN_number": "9784022641120",
+    "bookshelf_ID": "1-3-3-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "未来予想図",
+    "display_name": "メディアファクトリー",
+    "SPEC_1": "志羽竜一",
+    "ISBN_number": "9784840120333",
+    "bookshelf_ID": "1-3-3-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "カイジ",
+    "display_name": "講談社",
+    "SPEC_1": "福本伸行",
+    "SPEC_2": "12",
+    "ISBN_number": "9784063368253",
+    "bookshelf_ID": "1-3-3-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "武蔵坊弁慶",
+    "display_name": "講談社文庫",
+    "SPEC_1": "富田常雄",
+    "SPEC_2": "1",
+    "ISBN_number": "9784061837935",
+    "bookshelf_ID": "1-3-3-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "旅路 下",
+    "display_name": "文春文庫",
+    "SPEC_1": "池波正太郎",
+    "ISBN_number": "9784167916329",
+    "bookshelf_ID": "1-3-3-1",
+    "book_width": "14"
+  }
+]

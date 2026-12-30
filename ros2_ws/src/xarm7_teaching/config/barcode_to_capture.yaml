@@ -11,7 +11,7 @@ waypoints:
   type: movel_relative
   pose:
   - 80.0
-  - -610.0
+  - -400.0
   - -55.0
   - 0.0
   - 0.0
@@ -20,18 +20,18 @@ waypoints:
   accel: 300.0
   wait: true
 
-- name: p1
-  q:
-  - 52.4
-  - -82.0
-  - 178.0
-  - 78.0
-  - 204.0
-  - 4.6
-  - -61.2
-  speed: 1.0
-  accel: 2.0
-  wait: true
+# - name: p1
+#   q:
+#   - 52.4
+#   - -82.0
+#   - 178.0
+#   - 78.0
+#   - 204.0
+#   - 4.6
+#   - -61.2
+#   speed: 1.0
+#   accel: 2.0
+#   wait: false
 
 - name: p2
   q:
@@ -44,4 +44,4 @@ waypoints:
   - 44.4
   speed: 1.0
   accel: 2.0
-  wait: true
+  wait: false

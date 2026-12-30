@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ロボット図書館チャレンジ</title>
+<style>
+  :root {
+    --bg:#0f1b2d; --panel:#16263d; --line:#2a3f5f; --text:#eef3fa; --sub:#9db0c9;
+    --accent:#4da3ff; --ok:#3ddc84; --ng:#ff5d5d; --warn:#ffc857;
+  }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--text);
+    font-family:"Yu Gothic UI","Hiragino Sans","Noto Sans CJK JP",sans-serif; overflow:hidden; }
+  header { height:64px; display:flex; align-items:center; justify-content:space-between;
+    padding:0 28px; background:#1F4E78; font-size:26px; font-weight:700; letter-spacing:.05em; }
+  header .score { font-size:24px; font-weight:500; }
+
+  /* 画面全体を「左:10冊のカード」「右:タイマーとカメラ」の2列に分ける */
+  main { height:calc(100% - 64px - 36px); display:grid; grid-template-columns:1fr 38%; gap:20px; padding:20px 28px; }
+
+  /* 左: 5冊のカード(1列×5行)。どの本も同じ高さで画面に収まる */
+  #books { display:grid; grid-template-columns:1fr; grid-template-rows:repeat(5, 1fr);
+    gap:14px; min-height:0; }
+  .card { display:grid; grid-template-columns:64px 1fr 84px; align-items:center; gap:16px;
+    padding:8px 22px; border-radius:16px; background:var(--panel); border:4px solid var(--line); min-height:0; }
+  .card .n { font-size:44px; font-weight:800; color:var(--sub); text-align:center; }
+  .card .t { font-size:clamp(22px,3vw,52px); font-weight:800; line-height:1.2; overflow:hidden;
+    display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow-wrap:anywhere; }
+  .card .a { font-size:clamp(14px,1.5vw,26px); color:var(--sub); margin-top:4px;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .card .m { font-size:68px; font-weight:900; text-align:center; }
+  .card.ok { border-color:var(--ok); background:#12362a; } .card.ok .m { color:var(--ok); }
+  .card.ng { border-color:var(--ng); background:#3a1a22; } .card.ng .m { color:var(--ng); }
+  /* いま読み取る本: 青く光らせる(確認中だけ) */
+  .card.cur { border-color:var(--accent); background:#183259; box-shadow:0 0 0 4px rgba(77,163,255,.35); }
+  .card.cur .n { color:var(--accent); }
+  .empty { grid-column:1 / -1; grid-row:1 / -1; display:flex; align-items:center; justify-content:center;
+    font-size:32px; color:var(--sub); background:var(--panel); border-radius:14px; border:1px solid var(--line); }
+
+  /* 右: タイマー + カメラ */
+  #side { background:var(--panel); border:1px solid var(--line); border-radius:18px; padding:20px;
+    display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; min-height:0; }
+  .tag { font-size:28px; color:var(--sub); margin-bottom:8px; }
+  .timer { font-size:clamp(70px,9vw,170px); font-weight:800; font-variant-numeric:tabular-nums; line-height:1; }
+  .timer.wait { color:var(--sub); } .timer.run { color:var(--accent); } .timer.stop { color:var(--warn); }
+  .timer.small { font-size:clamp(50px,5.5vw,100px); }
+  .msg { font-size:26px; margin-top:16px; color:var(--warn); }
+  /* 間違えたときの加算(赤) */
+  .pen { font-size:clamp(28px,3vw,52px); font-weight:800; color:var(--ng); margin-top:10px; }
+  .big { font-size:clamp(36px,4vw,72px); font-weight:800; }
+  .sum { display:flex; gap:40px; margin-top:24px; }
+  .sum div { font-size:24px; color:var(--sub); } .sum b { display:block; font-size:64px; color:var(--text); font-variant-numeric:tabular-nums; }
+  #cam { width:100%; flex:0 1 auto; min-height:0; object-fit:contain; border-radius:10px; margin-top:16px;
+    display:none; border:1px solid var(--line); }
+
+  footer { height:36px; display:flex; align-items:center; justify-content:center; gap:28px; color:var(--sub); font-size:15px; }
+  kbd { background:#22344f; border:1px solid var(--line); border-radius:5px; padding:1px 8px; color:var(--text); }
+  #flash { position:fixed; inset:0; display:none; align-items:center; justify-content:center; flex-direction:column;
+    background:rgba(8,16,30,.88); z-index:10; }
+  #flash .mark { font-size:min(38vw,520px); font-weight:900; line-height:1; }
+  #flash .got { font-size:34px; color:var(--sub); margin-top:10px; }
+  #flash .fpen { font-size:min(14vw,200px); font-weight:900; color:var(--ng); line-height:1; margin-top:10px; }
+  #flash.ok .mark { color:var(--ok); } #flash.ng .mark { color:var(--ng); }
+</style>
+</head>
+<body>
+<header><span>書籍取り出し競争</span><span class="score" id="score"></span></header>
+<main>
+  <section id="books"></section>
+  <section id="side">
+    <div id="sideTop"></div>
+    <!-- カメラ映像。ここは再描画しない(再描画すると映像が切れるため) -->
+    <img id="cam" alt="" onload="this.style.display='block'" onerror="this.style.display='none'">
+  </section>
+</main>
+<footer>
+  <span><kbd>Space</kbd> 抽選 / 開始 / 途中終了 / ロボット確認へ</span>
+  <span><kbd>&lt;</kbd> <kbd>&gt;</kbd> 読み取る本を変更</span>
+  <span><kbd>1</kbd>〜<kbd>5</kbd> 番号で指定</span>
+  <span><kbd>O</kbd> 手動で○</span>
+  <span><kbd>N</kbd> 抽選しなおし</span>
+  <span><kbd>[</kbd> <kbd>]</kbd> ピント <b id="focus"></b></span>
+  <span><kbd>F</kbd> 全画面</span>
+</footer>
+<div id="flash"><div class="mark" id="fmark"></div><div class="fpen" id="fpen"></div><div class="got" id="fgot"></div></div>
+
+<script>
+let S = null, offset = 0, lastSeq = 0, flashUntil = 0, firstLoad = true;
+const $ = id => document.getElementById(id);
+const fmt = s => s.toFixed(2);
+
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? {} : {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
+  apply(await r.json());
+}
+let lastSig = "";
+function apply(s) {
+  offset = s.now - Date.now() / 1000;
+  if (s.last && s.last.seq > lastSeq) {
+    if (!firstLoad) showFlash(s.last);
+    lastSeq = s.last.seq;
+  }
+  firstLoad = false;
+  S = s;
+  // 0.1秒ごとに問い合わせても画面がちらつかないよう、内容が変わったときだけ描き直す(now は毎回変わるので除く)
+  const sig = JSON.stringify({...s, now: 0});
+  if (sig !== lastSig) { lastSig = sig; render(); }
+}
+// ---- 効果音(正解: 高い2音 / 失敗: 低いブザー)。ブラウザの仕様で、最初のキー操作の後から鳴る ----
+let audioCtx = null;
+function unlockAudio() {
+  try {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === "suspended") audioCtx.resume();
+  } catch (e) {}
+}
+function tone(freq, start, dur, type, vol) {
+  const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+  o.type = type; o.frequency.value = freq;
+  g.gain.setValueAtTime(vol, start);
+  g.gain.exponentialRampToValueAtTime(0.001, start + dur);   // 音を自然に消す
+  o.connect(g); g.connect(audioCtx.destination);
+  o.start(start); o.stop(start + dur + 0.02);
+}
+function playSound(ok) {
+  if (!audioCtx) return;
+  const t = audioCtx.currentTime;
+  if (ok) { tone(880, t, 0.15, "sine", 0.3); tone(1320, t + 0.13, 0.30, "sine", 0.3); }
+  else { tone(160, t, 0.55, "sawtooth", 0.28); tone(120, t + 0.05, 0.50, "square", 0.12); }
+}
+
+function showFlash(l) {
+  playSound(l.ok);
+  const f = $("flash");
+  f.className = l.ok ? "ok" : "ng"; f.style.display = "flex";
+  $("fmark").textContent = l.ok ? "○" : "×";
+  $("fgot").textContent = l.ok ? l.got_title : "この本ではありません: " + l.got_title;
+  $("fpen").textContent = !l.ok && l.penalty ? `+${l.penalty}秒` : "";   // 間違えた時だけ、赤く大きく加算を出す
+  const ms = l.ok ? 1000 : 1800;
+  flashUntil = performance.now() + ms;
+  setTimeout(() => { if (performance.now() >= flashUntil) f.style.display = "none"; }, ms + 50);
+}
+function elapsed() { return Date.now() / 1000 + offset - S.t0; }
+
+function render() {
+  const s = S;
+  const robotPhase = s.phase === "robot_scan" || s.phase === "robot_finished";
+  const checking = s.phase === "running" || s.phase === "finished";
+  const N = s.n;
+  $("score").textContent = robotPhase ? `ロボット 正解 ${s.rcorrect} / ${N}　間違い ${s.rwrong}`
+    : checking ? `正解 ${s.correct} / ${N}　間違い ${s.wrong}` : "";
+  $("focus").textContent = !s.camera ? "(カメラなし)" : s.focus === null ? "(自動)" : s.focus;
+
+  // ---- 左: 5冊のカード(確認済みは緑の○、いま読み取る本は青く光る、終了後に未確認なら赤の×) ----
+  // ロボットの答え合わせ中は、ロボットが取る本(ritems。人間とは別の本)に切り替える
+  const list = robotPhase ? s.ritems : s.items;
+  const scanning = s.phase === "running" || s.phase === "robot_scan";
+  const curIdx = s.phase === "robot_scan" ? s.rcur : s.cur;
+  $("books").innerHTML = list.length ? list.map((it, i) => {
+    const ok = it.ok;
+    const cur = scanning && i === curIdx && ok !== true;
+    return `
+    <div class="card ${ok === true ? "ok" : ok === false ? "ng" : ""} ${cur ? "cur" : ""}">
+      <span class="n">${i + 1}</span>
+      <div><div class="t">${esc(it.title)}</div><div class="a">${esc(it.author)}　${esc(it.label)}</div></div>
+      <span class="m">${ok === true ? "○" : ok === false ? "×" : ""}</span>
+    </div>`; }).join("")
+    : '<div class="empty">まだ抽選していません</div>';
+
+  // ---- 右上: フェーズごとのタイマーと案内 ----
+  let top;
+  if (s.phase === "idle") {
+    top = `<div class="big">ロボットが${N}冊を取ってきます</div><div class="msg">Space で${N}冊を抽選</div>`;
+  } else if (s.phase === "ready") {
+    top = `<div class="tag">お題の${N}冊</div><div class="timer wait">0.00</div><div class="msg">Space でスタート</div>`;
+  } else if (s.phase === "running") {
+    // スタート直後から確認する。タイマーは動き続け、全部○になった瞬間に止まる。間違えた分の加算も足して表示
+    const pen = s.penalty > 0 ? `<div class="pen">+${s.penalty}秒(間違い ${s.wrong}回)</div>` : "";
+    top = `<div class="tag">${s.cur + 1}冊目を読み取る</div><div class="timer run" id="tm">${fmt(Math.max(0, elapsed()) + s.penalty)}</div>${pen}
+      <div class="msg">取った本を1冊目から順にカメラにかざす<br>(間違えると +30秒)</div>`;
+  } else if (s.phase === "finished") {
+    const pen = s.penalty > 0 ? `<div class="pen">+${s.penalty}秒(間違い ${s.wrong}回)</div>` : "";
+    top = `<div class="tag">結果</div><div class="big">${s.correct} / ${N} 冊 正解</div>
+      <div class="sum"><div>最終タイム<b>${fmt(s.total_sec)}<small style="font-size:26px">秒</small></b></div></div>${pen}
+      <div class="msg">所要 ${fmt(s.pick_sec)} 秒 + 加算 ${s.penalty} 秒<br>Space でロボットの答え合わせ</div>`;
+  } else if (s.phase === "robot_scan") {
+    top = `<div class="tag">ロボットの答え合わせ:${s.rcur + 1}冊目</div><div class="big">ロボットが取った本を<br>1冊目から順にかざす</div>
+      <div class="msg">(終了: Space)</div>`;
+  } else {   // robot_finished
+    top = `<div class="tag">ロボットの結果</div><div class="big">${s.rcorrect} / ${N} 冊 正解</div>
+      <div class="sum"><div>あなた<b>${s.correct}<small style="font-size:26px"> / ${N}</small></b></div>
+      <div>ロボット<b>${s.rcorrect}<small style="font-size:26px"> / ${N}</small></b></div></div>
+      <div class="msg">Space で次のプレイ</div>`;
+  }
+  $("sideTop").innerHTML = top;
+
+  // ---- 右下: カメラは読み取り中(running / robot_scan)だけ映す。それ以外は接続も切る ----
+  const cam = $("cam");
+  if ((s.phase === "running" || s.phase === "robot_scan") && s.camera) {
+    if (!cam.getAttribute("src")) cam.src = "/camera.mjpg";
+  } else {
+    if (cam.getAttribute("src")) cam.removeAttribute("src");
+    cam.style.display = "none";
+  }
+}
+function esc(t) { return String(t ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
+
+function tick() {
+  // 表示するタイム = 経過時間 + 間違えた分の加算(S.penalty)
+  if (S && S.phase === "running") { const e = $("tm"); if (e) e.textContent = fmt(Math.max(0, elapsed()) + S.penalty); }
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+setInterval(() => api("/api/state"), 100);   // ロボット側/カメラ側の変化を拾う(0.1秒ごと)
+api("/api/state");
+
+addEventListener("click", unlockAudio);
+addEventListener("keydown", e => {
+  unlockAudio();
+  const k = e.key.toLowerCase();
+  if (k === " ") {
+    e.preventDefault();
+    if (!S) return;
+    if (S.phase === "idle" || S.phase === "robot_finished") api("/api/draw", {});
+    else if (S.phase === "finished") api("/api/robot", {});   // 人間の結果の次はロボットの答え合わせ
+    else if (S.phase === "ready") api("/api/start", {});
+    else if (S.phase === "running" || S.phase === "robot_scan") {   // 途中で終了する
+      const n = S.phase === "running" ? S.correct : S.rcorrect;
+      if (n >= S.n || confirm(`まだ ${S.n - n} 冊が未確認です。確認を終了して結果を出しますか?`)) api("/api/finish", {});
+    }
+  } else if (S && (S.phase === "running" || S.phase === "robot_scan")) {
+    // 確認中だけ有効: < > で読み取る本を変更 / 数字で番号指定 / O で手動の○
+    if (k === "<" || k === "," || e.key === "ArrowLeft") api("/api/target", {dir: -1});
+    else if (k === ">" || k === "." || e.key === "ArrowRight") api("/api/target", {dir: 1});
+    else if (/^[1-9]$/.test(k)) api("/api/target", {index: Number(k) - 1});
+    else if (k === "o") api("/api/judge", {});
+    else if (k === "n") { if (confirm("プレイ中です。破棄して抽選しなおしますか?")) api("/api/draw", {}); }
+    else if (k === "]" || k === "}") api("/api/focus", {dir:1});
+    else if (k === "[" || k === "{") api("/api/focus", {dir:-1});
+    else if (k === "f") document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
+  }
+  else if (k === "n") { if (!S || ["idle", "finished", "robot_finished"].includes(S.phase) || confirm("プレイ中です。破棄して抽選しなおしますか?")) api("/api/draw", {}); }
+  else if (k === "]" || k === "}") api("/api/focus", {dir:1});
+  else if (k === "[" || k === "{") api("/api/focus", {dir:-1});
+  else if (k === "f") document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
+});
+</script>
+</body>
+</html>

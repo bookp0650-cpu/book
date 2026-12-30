@@ -73,12 +73,45 @@ CONFIG_PATH = "/home/book/pro_book_SAM3/pro_hand_book_python/Retrieval_integrati
 # 4回すべて失敗した場合は、その本を失敗扱いにして次の本へ進む。
 
 # ===== 実験設定：同じ本を繰り返し取る =====
-TARGET_BOOK_NAME = "簡単実践ロボットシミュレーション 出村公成"  # master の book_name と完全一致させる
+TARGET_BOOK_NAME = "簡単実践ロボットシミュレーション"  # master の book_name と完全一致させる
 NUM_TRIALS = 50  # 繰り返し回数（途中で止めたいときは Ctrl+C）
 
 MAX_CURRENT_INSERT_ATTEMPTS = 4
 
 EXPERIMENT_J1_THRESHOLD = 4.0  # 実験用。上限を先輩に確認してから決める
+
+# ===== 傾きに応じたJ1閾値（11/11）=====
+# 10/6・10/14の「周囲の本で圧がかかった条件」で完了した37点から決めた。
+#   近似直線 I = 1.14 + 0.042*|roll|  (残差の標準偏差 0.31 A)
+#   閾値 = 近似直線 + 0.7 A（約2σ）。ただし2.8 A未満にはしない、4.0 A以上にもしない。
+# 37点すべてがこの閾値より下（最小の余裕 0.15 A）。
+USE_ROLL_DEPENDENT_THRESHOLD = True
+J1_TH_INTERCEPT = 1.84   # = 1.14 + 0.7
+J1_TH_SLOPE = 0.042      # A/deg
+J1_TH_MIN = 2.8
+J1_TH_MAX = 4.0          # 衝突側のデータが取れるまでの上限
+
+
+def j1_threshold_from_roll(roll_deg):
+    """傾き[deg]からJ1閾値[A]を返す。rollが取れないときは最小値を使う。"""
+    if roll_deg is None:
+        return J1_TH_MIN
+    th = J1_TH_INTERCEPT + J1_TH_SLOPE * abs(float(roll_deg))
+    return min(J1_TH_MAX, max(J1_TH_MIN, th))
+
+# ===== 閾値実験の条件（実験のたびに書き換える）=====
+# 衝突側の実験：挿入位置をロボットY方向にわざとずらす量[mm]。正常側の実験では0.0。
+# どちら向きが隣の本に当たる向きかは、小さい値（例 2.0）で先に確認すること。
+EXPERIMENT_Y_OFFSET_MM = 0.0
+# 要約CSV（j1_current_summary_v2.csv）に記録する条件
+EXPERIMENT_CONDITION = {
+    "experiment": "normal",   # "normal"（正常側） / "collision"（衝突側）
+    "n_left": 11,             # 対象の本の左側の冊数
+    "n_right": 3,             # 対象の本の右側の冊数
+    "pressure_level": "mid",  # "low" / "mid" / "high"
+    "pull_force_N": "",       # 引き抜き力（測ったら記入）
+    "book_id": "",            # 対象の本（衝突側は捨ててよい本）
+}
 
 LOG_HEADER = [
     "timestamp",
@@ -581,6 +614,7 @@ def main_sequence(
                         run_capture_and_pca_sam3_refined_sam2_width(
                             query=book_name,
                             sam_device="gpu",
+                            target_height_m=0.09,
                         )
                     )
 
@@ -721,9 +755,21 @@ def main_sequence(
 
                 validated_roll: float = float(roll)
 
+                # 衝突側の実験用：挿入先だけY方向にずらす
+                # （再認識用の retry_capture_y_mm は元の値のまま）
+                p_target_mm = np.asarray(
+                    p_robot_mm, dtype=np.float64
+                ).reshape(3).copy()
+                p_target_mm[1] += EXPERIMENT_Y_OFFSET_MM
+                if EXPERIMENT_Y_OFFSET_MM != 0.0:
+                    print(
+                        "[EXPERIMENT] Y offset applied: "
+                        f"{EXPERIMENT_Y_OFFSET_MM:+.1f} mm"
+                    )
+
                 safe_motion(
                     lambda: arm.move_to_target_xyz_and_roll(
-                        p_robot_mm=p_robot_mm,
+                        p_robot_mm=p_target_mm,
                         d_roll_rad=validated_roll,
                         side=side,
                     ),
@@ -756,7 +802,15 @@ def main_sequence(
                         retry_capture_y_mm=p_robot_mm[1],      # 1回目認識のp_robot_mm[1]
                         log_dir=shot_dir,             # ログ保存先（認識時に使ったshot_dirを流用）
                         roll_deg=runtime_log["roll_deg"],  # 記録済みのroll角
-                        j1_threshold=EXPERIMENT_J1_THRESHOLD,
+                        j1_threshold=(
+                            j1_threshold_from_roll(runtime_log["roll_deg"])
+                            if USE_ROLL_DEPENDENT_THRESHOLD
+                            else EXPERIMENT_J1_THRESHOLD
+                        ),
+                        condition={
+                            **EXPERIMENT_CONDITION,
+                            "y_offset_mm": EXPERIMENT_Y_OFFSET_MM,
+                        },
 )    
 
                     if not insert_result["ok"]:

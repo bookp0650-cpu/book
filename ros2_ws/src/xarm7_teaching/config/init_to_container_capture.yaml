@@ -18,7 +18,7 @@ waypoints:
   - 263.1
   - 96.7
   - 210.0
-  speed: 1.0
+  speed: 2.0
   accel: 2.0
   wait: true
 
@@ -31,7 +31,7 @@ waypoints:
   - 180.0
   - 115.0
   - 210.0
-  speed: 1.0
+  speed: 2.0
   accel: 2.0
   wait: true
 
@@ -44,48 +44,36 @@ waypoints:
   - 180.0
   - 140.0
   - 180.0
-  speed: 1.0
+  speed: 2.0
   accel: 2.0
   wait: true
 
 - name: p3
   q:
-  - 88.2
-  - -55.2
-  - 171.3
-  - 65.1
-  - 40.1
-  - 11.6
-  - 44.4
-  speed: 1.0
-  accel: 2.0
-  wait: true
-
-- name: p5
-  q:
-  - 52.4
-  - -82.0
-  - 178.0
-  - 78.0
-  - 204.0
-  - 4.6
-  - -61.2
-  speed: 1.0
+  - 93.1
+  - -28.1
+  - 147.7
+  - 39.1
+  - 55.2
+  - 21.2
+  - 102.6
+  speed: 2.0
   accel: 2.0
   wait: true
 
 - name: move_relative_1
   type: movel_relative
   pose:
-  - -80.0
-  - 610.0
-  - 55.0
+  - -2.8
+  - 600
+  - -268.5
   - 0.0
   - 0.0
   - 0.0
   speed: 150.0
-  accel: 300.0
+  accel: 200.0
   wait: true
+
 
 - name: p6
   q:
@@ -96,8 +84,8 @@ waypoints:
   - -135.4
   - 71.1
   - 154.1
-  speed: 1.0
-  accel: 2.0
+  speed: 2.0
+  accel: 4.0
   wait: true
 
 - name: p7
@@ -109,6 +97,6 @@ waypoints:
   - -152.9
   - 77.1
   - 151.7
-  speed: 1.0
-  accel: 2.0
+  speed: 2.0
+  accel: 4.0
   wait: true

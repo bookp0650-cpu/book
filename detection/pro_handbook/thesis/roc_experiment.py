@@ -34,6 +34,7 @@ IOU_BINS = (
     (4, 0.75, 0.90, False),
     (5, 0.90, 1.00, True),
 )
+AREA_CONTROLLED_FALLBACK_ATTEMPT = 33
 
 # Ratios are relative to the GT mask width.  They are intentionally data, not
 # scattered constants, so preliminary runs can replace them via a JSON file.
@@ -710,11 +711,310 @@ def generate_candidate(
     return result, parameters
 
 
+def _target_foreground_count(
+    gt_area: int,
+    outside_area: int,
+    low: float,
+    high: float,
+    high_inclusive: bool,
+    *,
+    subset: bool,
+    rng: np.random.Generator,
+) -> int:
+    """Choose an integer foreground area whose exact IoU is in the target bin."""
+    if subset:
+        minimum = max(1, int(math.ceil(low * gt_area)))
+        maximum = (
+            int(math.floor(high * gt_area))
+            if high_inclusive
+            else int(math.ceil(high * gt_area) - 1)
+        )
+        maximum = min(maximum, gt_area - 1)
+    else:
+        minimum = (
+            int(math.ceil(gt_area / high))
+            if high_inclusive
+            else int(math.floor(gt_area / high) + 1)
+        )
+        minimum = max(minimum, gt_area + 1)
+        maximum = min(int(math.floor(gt_area / low)), gt_area + outside_area)
+    if minimum > maximum:
+        relation = "subset" if subset else "superset"
+        raise ValueError(
+            f"no non-identity {relation} pixel count can reach IoU bin "
+            f"[{low}, {high}{']' if high_inclusive else ')'}: "
+            f"gt_area={gt_area}, outside_area={outside_area}"
+        )
+    return int(rng.integers(minimum, maximum + 1))
+
+
+def _select_pixels_by_score(
+    eligible: np.ndarray,
+    score: np.ndarray,
+    count: int,
+    rng: np.random.Generator,
+) -> np.ndarray:
+    """Select an exact number of lowest-score pixels with seeded tie breaking."""
+    eligible_flat = np.flatnonzero(np.asarray(eligible, bool).reshape(-1))
+    count = int(count)
+    if count < 0 or count > eligible_flat.size:
+        raise ValueError(
+            f"pixel selection count {count} exceeds eligible size "
+            f"{eligible_flat.size}"
+        )
+    selected = np.zeros(np.asarray(eligible).size, dtype=bool)
+    if count == 0:
+        return selected.reshape(np.asarray(eligible).shape)
+    if count == eligible_flat.size:
+        selected[eligible_flat] = True
+        return selected.reshape(np.asarray(eligible).shape)
+    values = np.asarray(score, np.float64).reshape(-1)[eligible_flat]
+    finite_scale = max(1.0, float(np.max(np.abs(values[np.isfinite(values)]))))
+    rows, columns = np.unravel_index(eligible_flat, np.asarray(eligible).shape)
+    tie_angle = float(rng.uniform(0.0, 2.0 * math.pi))
+    tie_break = columns * math.cos(tie_angle) + rows * math.sin(tie_angle)
+    tie_break -= float(np.min(tie_break))
+    tie_span = float(np.max(tie_break))
+    if tie_span > 0.0:
+        tie_break /= tie_span
+    ranked_values = values + tie_break * finite_scale * 1e-9
+    chosen = np.argpartition(ranked_values, count - 1)[:count]
+    selected[eligible_flat[chosen]] = True
+    return selected.reshape(np.asarray(eligible).shape)
+
+
+def _area_controlled_candidate(
+    gt_mask: np.ndarray,
+    error_type: str,
+    low: float,
+    high: float,
+    high_inclusive: bool,
+    rng: np.random.Generator,
+    *,
+    partial_holes_shape: dict[str, Any] | None,
+    local_addition_shape: dict[str, Any],
+    requested_addition_side: str | None,
+) -> tuple[np.ndarray, dict[str, Any]]:
+    """Shape-adaptive fallback driven by the foreground area required by IoU."""
+    gt = np.asarray(gt_mask, bool)
+    gt_area = int(np.count_nonzero(gt))
+    outside = ~gt
+    outside_area = int(np.count_nonzero(outside))
+    width = mask_width(gt)
+    subset = error_type in {"shrink", "partial_holes"}
+    target_area = _target_foreground_count(
+        gt_area,
+        outside_area,
+        low,
+        high,
+        high_inclusive,
+        subset=subset,
+        rng=rng,
+    )
+    parameters: dict[str, Any] = {
+        "error_type": error_type,
+        "width_ratio": None,
+        "mask_width_px": width,
+        "morphology_amount_px": None,
+        "hole_count": 0,
+        "holes": [],
+        "addition_side": None,
+        "addition_center": None,
+        "addition_axes": None,
+        "addition_angle": None,
+        "generation_mode": "area_controlled_fallback",
+        "gt_area_px": gt_area,
+        "target_foreground_area_px": target_area,
+    }
+
+    if error_type == "expansion":
+        add_count = target_area - gt_area
+        distance = cv2.distanceTransform(
+            outside.astype(np.uint8), cv2.DIST_L2, 5,
+        )
+        addition = _select_pixels_by_score(outside, distance, add_count, rng)
+        parameters["target_added_area_px"] = add_count
+        return gt | addition, parameters
+
+    if error_type == "shrink":
+        distance = cv2.distanceTransform(
+            gt.astype(np.uint8), cv2.DIST_L2, 5,
+        )
+        result = _select_pixels_by_score(gt, -distance, target_area, rng)
+        parameters["target_removed_area_px"] = gt_area - target_area
+        return result, parameters
+
+    y_grid, x_grid = np.indices(gt.shape, dtype=np.float32)
+    if error_type == "partial_holes":
+        shape = partial_holes_shape or {
+            "hole_count_range": [1, 5],
+            "hole_size_ratio_range": [0.25, 1.0],
+            "hole_aspect_ratio_range": [0.35, 1.0],
+            "min_center_distance_ratio": 0.0,
+        }
+        remove_count = gt_area - target_area
+        interior = cv2.erode(
+            gt.astype(np.uint8), np.ones((3, 3), np.uint8), iterations=1,
+        ) > 0
+        boundary_preserved = int(np.count_nonzero(interior)) >= remove_count
+        hole_eligible = interior if boundary_preserved else gt
+        count = min(
+            _random_integer(rng, _validated_integer_range(shape, "hole_count_range")),
+            remove_count,
+        )
+        size_min, size_max = _validated_ratio_range(
+            shape, "hole_size_ratio_range",
+        )
+        aspect_min, aspect_max = _validated_ratio_range(
+            shape, "hole_aspect_ratio_range",
+        )
+        minimum_distance = math.sqrt(gt_area) * float(
+            shape.get("min_center_distance_ratio", 0.0)
+        )
+        ys, xs = np.where(hole_eligible)
+        centers: list[tuple[int, int]] = []
+        holes: list[dict[str, Any]] = []
+        score = np.full(gt.shape, np.inf, dtype=np.float64)
+        area_per_hole = max(1.0, remove_count / count)
+        size_midpoint = max((size_min + size_max) * 0.5, 1e-9)
+        for _ in range(count):
+            center = _spaced_gt_center(
+                xs, ys, rng, centers, minimum_distance,
+            )
+            aspect = float(rng.uniform(aspect_min, aspect_max))
+            size_weight = float(rng.uniform(size_min, size_max)) / size_midpoint
+            major = max(
+                1.0,
+                math.sqrt(area_per_hole * size_weight / (math.pi * aspect)),
+            )
+            minor = max(1.0, major * aspect)
+            angle = float(rng.uniform(0.0, 180.0))
+            radians = math.radians(angle)
+            dx = x_grid - float(center[0])
+            dy = y_grid - float(center[1])
+            along_major = math.cos(radians) * dx + math.sin(radians) * dy
+            along_minor = -math.sin(radians) * dx + math.cos(radians) * dy
+            score = np.minimum(
+                score,
+                (along_major / major) ** 2 + (along_minor / minor) ** 2,
+            )
+            axes = [int(round(major)), int(round(minor))]
+            holes.append({
+                "center": list(center),
+                "axes": axes,
+                "angle": angle,
+            })
+            centers.append(center)
+        removed = _select_pixels_by_score(
+            hole_eligible, score, remove_count, rng,
+        )
+        parameters.update({
+            "hole_count": count,
+            "holes": holes,
+            "target_removed_area_px": remove_count,
+            "hole_boundary_preserved": boundary_preserved,
+        })
+        return gt & ~removed, parameters
+
+    shape = dict(DEFAULT_LOCAL_ADDITION_SHAPE)
+    shape.update(local_addition_shape)
+    count = min(
+        _random_integer(
+            rng,
+            _validated_integer_range(shape, "addition_count_range"),
+        )
+        if "addition_count_range" in shape
+        else 1,
+        target_area - gt_area,
+    )
+    aspect_min, aspect_max = _validated_ratio_range(
+        shape, "minor_axis_ratio_range",
+    )
+    offset_min, offset_max = _validated_ratio_range(
+        shape, "boundary_offset_ratio_range",
+    )
+    sides = [str(side) for side in shape.get(
+        "position_candidates", ["top", "bottom", "left", "right"],
+    )]
+    allowed_sides = {"top", "bottom", "left", "right"}
+    if not sides or not set(sides).issubset(allowed_sides):
+        raise ValueError(f"invalid position_candidates: {sides!r}")
+    requested_sides = (
+        [requested_addition_side]
+        if requested_addition_side is not None and count == 1
+        else _side_sequence(sides, count, rng)
+    )
+    additions: list[dict[str, Any]] = []
+    score = np.full(gt.shape, np.inf, dtype=np.float64)
+    outside_distance = cv2.distanceTransform(
+        outside.astype(np.uint8), cv2.DIST_L2, 5,
+    )
+    area_per_addition = max(1.0, (target_area - gt_area) / count)
+    for requested_side in requested_sides:
+        side, boundary_point, outward = _sample_contour_point_by_side(
+            gt, rng, requested_side=requested_side,
+        )
+        aspect = float(rng.uniform(aspect_min, aspect_max))
+        major = max(1.0, math.sqrt(area_per_addition / (math.pi * aspect)))
+        minor = max(1.0, major * aspect)
+        angle = float(rng.uniform(0.0, 180.0))
+        offset_ratio = float(rng.uniform(offset_min, offset_max))
+        center = _outward_ellipse_center(
+            boundary_point,
+            outward,
+            int(round(major)),
+            int(round(minor)),
+            angle,
+            offset_ratio,
+        )
+        radians = math.radians(angle)
+        dx = x_grid - float(center[0])
+        dy = y_grid - float(center[1])
+        along_major = math.cos(radians) * dx + math.sin(radians) * dy
+        along_minor = -math.sin(radians) * dx + math.cos(radians) * dy
+        ellipse_score = (
+            (along_major / major) ** 2 + (along_minor / minor) ** 2
+        )
+        score = np.minimum(
+            score,
+            ellipse_score + outside_distance / max(major, minor),
+        )
+        additions.append({
+            "side": side,
+            "center": list(center),
+            "axes": [int(round(major)), int(round(minor))],
+            "angle": angle,
+            "boundary_point": list(boundary_point),
+            "offset_ratio": offset_ratio,
+            "boundary_offset_ratio": offset_ratio,
+            "minor_axis_ratio": aspect,
+        })
+    add_count = target_area - gt_area
+    addition = _select_pixels_by_score(outside, score, add_count, rng)
+    first = additions[0]
+    parameters.update({
+        "addition_count": count,
+        "additions": additions,
+        "addition_side": first["side"],
+        "addition_center": first["center"],
+        "addition_axes": first["axes"],
+        "addition_angle": first["angle"],
+        "addition_boundary_point": first["boundary_point"],
+        "addition_offset_ratio": first["offset_ratio"],
+        "addition_major_axis_scale": None,
+        "addition_minor_axis_ratio": first["minor_axis_ratio"],
+        "target_added_area_px": add_count,
+    })
+    return gt | addition, parameters
+
+
 def generate_for_bin(
     gt_mask: np.ndarray, error_type: str, bin_id: int, seed: int,
     *, severity_ranges: dict[str, Any] | None = None,
     max_attempts: int = 5000,
 ) -> ArtificialMaskResult:
+    if error_type not in ERROR_TYPES:
+        raise ValueError(f"unsupported error type: {error_type}")
     _, low, high, high_inclusive = _bin(bin_id)
     gt = np.asarray(gt_mask, bool)
     ranges = severity_ranges or DEFAULT_SEVERITY_RANGES
@@ -768,19 +1068,42 @@ def generate_for_bin(
             else np.asarray(["top", "bottom", "left", "right"])
         )
         requested_addition_side = str(rng.choice(side_choices))
+    attempt_limit = int(max_attempts)
+    legacy_attempts = min(
+        AREA_CONTROLLED_FALLBACK_ATTEMPT - 1,
+        max(0, attempt_limit - 1),
+    )
+    all_iou_values: list[float] = []
     local_iou_values: list[float] = []
+    partial_holes_iou_values: list[float] = []
     closest_distance = float("inf")
     closest_mask: np.ndarray | None = None
     closest_parameters: dict[str, Any] | None = None
-    for attempt in range(1, int(max_attempts) + 1):
-        severity = float(rng.uniform(severity_min, severity_max))
-        mask, parameters = generate_candidate(
-            gt, error_type, severity, rng,
-            local_addition_shape=local_addition_shape,
-            partial_holes_shape=partial_holes_shape,
-            requested_addition_side=requested_addition_side,
-        )
+    for attempt in range(1, attempt_limit + 1):
+        if attempt <= legacy_attempts:
+            severity = float(rng.uniform(severity_min, severity_max))
+            mask, parameters = generate_candidate(
+                gt, error_type, severity, rng,
+                local_addition_shape=local_addition_shape,
+                partial_holes_shape=partial_holes_shape,
+                requested_addition_side=requested_addition_side,
+            )
+        else:
+            mask, parameters = _area_controlled_candidate(
+                gt,
+                error_type,
+                low,
+                high,
+                high_inclusive,
+                rng,
+                partial_holes_shape=partial_holes_shape,
+                local_addition_shape=local_addition_shape,
+                requested_addition_side=requested_addition_side,
+            )
         actual = mask_iou(gt, mask)
+        all_iou_values.append(actual)
+        if error_type == "partial_holes":
+            partial_holes_iou_values.append(actual)
         if error_type == "local_region_addition":
             local_iou_values.append(actual)
             parameters.update({
@@ -817,6 +1140,19 @@ def generate_for_bin(
         f"[{low}, {high}{']' if high_inclusive else ')'} in {max_attempts} attempts; "
         "adjust severity configuration or retry with a different seed"
     )
+    if error_type == "partial_holes" and partial_holes_iou_values:
+        print("\n[ROC PARTIAL-HOLES CANDIDATE FAILURE]")
+        print(f"candidate_count = {len(partial_holes_iou_values)}")
+        print(f"actual_iou_min  = {float(np.min(partial_holes_iou_values))}")
+        print(f"actual_iou_max  = {float(np.max(partial_holes_iou_values))}")
+        print(f"actual_iou_mean = {float(np.mean(partial_holes_iou_values))}")
+    if error_type in {"expansion", "shrink"} and all_iou_values:
+        label = error_type.upper().replace("_", "-")
+        print(f"\n[ROC {label} CANDIDATE FAILURE]")
+        print(f"candidate_count = {len(all_iou_values)}")
+        print(f"actual_iou_min  = {float(np.min(all_iou_values))}")
+        print(f"actual_iou_max  = {float(np.max(all_iou_values))}")
+        print(f"actual_iou_mean = {float(np.mean(all_iou_values))}")
     if error_type == "local_region_addition":
         if not local_iou_values or closest_mask is None or closest_parameters is None:
             raise RuntimeError(message)
@@ -854,12 +1190,128 @@ def annotate_polygon_8(rgb_bgr: np.ndarray, *, title: str = "8-point GT polygon"
     """Interactive matplotlib UI; returned coordinates are in source pixels."""
     import matplotlib.pyplot as plt
     image = cv2.cvtColor(np.asarray(rgb_bgr, np.uint8), cv2.COLOR_BGR2RGB)
+    height, width = image.shape[:2]
     points: list[list[int]] = []
     cancelled = False
     fig, ax = plt.subplots(num=title)
     ax.imshow(image)
-    ax.set_title("Left: add 8 points | Right/Backspace: undo | R: reset | Enter: confirm | Esc: cancel")
+    ax.set_xlim(-0.5, width - 0.5)
+    ax.set_ylim(height - 0.5, -0.5)
+    ax.set_title(
+        "Left click: add | Drag point: move | Drag elsewhere: pan | "
+        "Wheel: zoom | Right/Z: undo | R: reset | Enter: confirm | Esc: cancel"
+    )
     artists: list[Any] = []
+    drag: dict[str, Any] = {
+        "mode": None,
+        "point_index": None,
+        "press_display": None,
+        "start_xlim": None,
+        "start_ylim": None,
+        "moved": False,
+    }
+
+    def polygon_is_valid() -> bool:
+        """Reject degenerate and self-intersecting eight-point polygons."""
+        if len(points) != 8 or len({tuple(point) for point in points}) != 8:
+            return False
+        contour = np.asarray(points, dtype=np.float32).reshape((-1, 1, 2))
+        if abs(float(cv2.contourArea(contour))) < 1.0:
+            return False
+
+        def orientation(a: list[int], b: list[int], c: list[int]) -> int:
+            value = ((b[1] - a[1]) * (c[0] - b[0])
+                     - (b[0] - a[0]) * (c[1] - b[1]))
+            return 0 if value == 0 else (1 if value > 0 else 2)
+
+        def on_segment(a: list[int], b: list[int], c: list[int]) -> bool:
+            return (
+                min(a[0], c[0]) <= b[0] <= max(a[0], c[0])
+                and min(a[1], c[1]) <= b[1] <= max(a[1], c[1])
+            )
+
+        def segments_intersect(
+            a: list[int], b: list[int], c: list[int], d: list[int]
+        ) -> bool:
+            o1, o2 = orientation(a, b, c), orientation(a, b, d)
+            o3, o4 = orientation(c, d, a), orientation(c, d, b)
+            if o1 != o2 and o3 != o4:
+                return True
+            return (
+                (o1 == 0 and on_segment(a, c, b))
+                or (o2 == 0 and on_segment(a, d, b))
+                or (o3 == 0 and on_segment(c, a, d))
+                or (o4 == 0 and on_segment(c, b, d))
+            )
+
+        edge_count = len(points)
+        for first in range(edge_count):
+            first_next = (first + 1) % edge_count
+            for second in range(first + 1, edge_count):
+                second_next = (second + 1) % edge_count
+                if first == second or first_next == second or second_next == first:
+                    continue
+                if segments_intersect(
+                    points[first], points[first_next],
+                    points[second], points[second_next],
+                ):
+                    return False
+        return True
+
+    def source_xy_from_display(display_x: float, display_y: float) -> tuple[float, float]:
+        """Inverse-transform canvas pixels to original-image pixel coordinates."""
+        source_x, source_y = ax.transData.inverted().transform(
+            (float(display_x), float(display_y))
+        )
+        return float(source_x), float(source_y)
+
+    def source_pixel(display_x: float, display_y: float) -> list[int]:
+        source_x, source_y = source_xy_from_display(display_x, display_y)
+        return [
+            int(np.clip(round(source_x), 0, width - 1)),
+            int(np.clip(round(source_y), 0, height - 1)),
+        ]
+
+    def clamp_limits(
+        limits: tuple[float, float],
+        bounds: tuple[float, float],
+    ) -> tuple[float, float]:
+        """Keep a possibly reversed axes interval inside the source image."""
+        first, second = (float(value) for value in limits)
+        reversed_axis = first > second
+        low, high = sorted((first, second))
+        bound_low, bound_high = sorted(float(value) for value in bounds)
+        full_span = bound_high - bound_low
+        span = min(high - low, full_span)
+        if low < bound_low:
+            low, high = bound_low, bound_low + span
+        if high > bound_high:
+            high, low = bound_high, bound_high - span
+        return (high, low) if reversed_axis else (low, high)
+
+    def reset_drag() -> None:
+        drag.update({
+            "mode": None,
+            "point_index": None,
+            "press_display": None,
+            "start_xlim": None,
+            "start_ylim": None,
+            "moved": False,
+        })
+
+    def closest_point_index(event: Any, radius_px: float = 10.0) -> int | None:
+        if not points or event.x is None or event.y is None:
+            return None
+        point_display = np.asarray(
+            [ax.transData.transform(point) for point in points],
+            dtype=np.float64,
+        )
+        distances = np.linalg.norm(
+            point_display - np.asarray([event.x, event.y], dtype=np.float64),
+            axis=1,
+        )
+        index = int(np.argmin(distances))
+        return index if float(distances[index]) <= radius_px else None
 
     def redraw() -> None:
         nonlocal artists
@@ -877,36 +1329,125 @@ def annotate_polygon_8(rgb_bgr: np.ndarray, *, title: str = "8-point GT polygon"
                                        bbox={"facecolor": "black", "alpha": 0.7, "pad": 1}))
         fig.canvas.draw_idle()
 
-    def click(event: Any) -> None:
+    def press(event: Any) -> None:
         if event.inaxes is not ax:
             return
-        if event.button == 1 and len(points) < 8 and event.xdata is not None:
-            x = int(np.clip(round(event.xdata), 0, image.shape[1] - 1))
-            y = int(np.clip(round(event.ydata), 0, image.shape[0] - 1))
-            points.append([x, y])
-        elif event.button == 3 and points:
+        if event.button == 3 and points:
             points.pop()
+            reset_drag()
+            redraw()
+            return
+        if event.button != 1 or event.x is None or event.y is None:
+            return
+        index = closest_point_index(event)
+        drag.update({
+            "mode": "point" if index is not None else "pan",
+            "point_index": index,
+            "press_display": (float(event.x), float(event.y)),
+            "start_xlim": tuple(ax.get_xlim()),
+            "start_ylim": tuple(ax.get_ylim()),
+            "moved": False,
+        })
+
+    def motion(event: Any) -> None:
+        if drag["mode"] is None or event.x is None or event.y is None:
+            return
+        press_x, press_y = drag["press_display"]
+        delta_x = float(event.x) - press_x
+        delta_y = float(event.y) - press_y
+        if math.hypot(delta_x, delta_y) >= 3.0:
+            drag["moved"] = True
+
+        if drag["mode"] == "point":
+            points[int(drag["point_index"])] = source_pixel(event.x, event.y)
+            redraw()
+            return
+        if not drag["moved"]:
+            return
+
+        start_xlim = drag["start_xlim"]
+        start_ylim = drag["start_ylim"]
+        data_dx = delta_x * (start_xlim[1] - start_xlim[0]) / ax.bbox.width
+        data_dy = delta_y * (start_ylim[1] - start_ylim[0]) / ax.bbox.height
+        ax.set_xlim(clamp_limits(
+            (start_xlim[0] - data_dx, start_xlim[1] - data_dx),
+            (-0.5, width - 0.5),
+        ))
+        ax.set_ylim(clamp_limits(
+            (start_ylim[0] - data_dy, start_ylim[1] - data_dy),
+            (-0.5, height - 0.5),
+        ))
+        redraw()
+
+    def release(event: Any) -> None:
+        if drag["mode"] is None:
+            return
+        if (
+            drag["mode"] == "pan"
+            and not drag["moved"]
+            and len(points) < 8
+        ):
+            display_x, display_y = drag["press_display"]
+            points.append(source_pixel(display_x, display_y))
+            redraw()
+        reset_drag()
+
+    def scroll(event: Any) -> None:
+        if (
+            event.inaxes is not ax
+            or event.x is None
+            or event.y is None
+            or not getattr(event, "step", 0)
+        ):
+            return
+        center_x, center_y = source_xy_from_display(event.x, event.y)
+        factor = 1.0 / 1.25 if event.step > 0 else 1.25
+        xlim = tuple(ax.get_xlim())
+        ylim = tuple(ax.get_ylim())
+        new_xlim = (
+            center_x + (xlim[0] - center_x) * factor,
+            center_x + (xlim[1] - center_x) * factor,
+        )
+        new_ylim = (
+            center_y + (ylim[0] - center_y) * factor,
+            center_y + (ylim[1] - center_y) * factor,
+        )
+        if abs(new_xlim[1] - new_xlim[0]) >= 2.0:
+            ax.set_xlim(clamp_limits(new_xlim, (-0.5, width - 0.5)))
+        if abs(new_ylim[1] - new_ylim[0]) >= 2.0:
+            ax.set_ylim(clamp_limits(new_ylim, (-0.5, height - 0.5)))
         redraw()
 
     def key(event: Any) -> None:
         nonlocal cancelled
-        if event.key in {"backspace", "delete"} and points:
-            points.pop(); redraw()
+        if event.key in {"z", "Z", "backspace", "delete"} and points:
+            points.pop(); reset_drag(); redraw()
         elif event.key in {"r", "R"}:
-            points.clear(); redraw()
+            points.clear(); reset_drag(); redraw()
         elif event.key == "escape":
             cancelled = True; plt.close(fig)
         elif event.key in {"enter", "return"} and len(points) == 8:
-            plt.close(fig)
+            if polygon_is_valid():
+                plt.close(fig)
+            else:
+                ax.set_title(
+                    "Invalid polygon (duplicate/degenerate/self-intersecting). "
+                    "Move, undo, or reset points before Enter.",
+                    color="red",
+                )
+                fig.canvas.draw_idle()
 
-    fig.canvas.mpl_connect("button_press_event", click)
+    fig.canvas.mpl_connect("button_press_event", press)
+    fig.canvas.mpl_connect("motion_notify_event", motion)
+    fig.canvas.mpl_connect("button_release_event", release)
+    fig.canvas.mpl_connect("scroll_event", scroll)
     fig.canvas.mpl_connect("key_press_event", key)
     plt.show(block=True)
     if cancelled:
         raise KeyboardInterrupt("trial cancelled during GT annotation")
     if len(points) != 8:
         raise RuntimeError(f"GT annotation closed without 8 points: {len(points)}")
-    return points
+    return [list(map(int, point)) for point in points]
 
 
 def polygon_mask(shape: tuple[int, int], points: list[list[int]]) -> np.ndarray:

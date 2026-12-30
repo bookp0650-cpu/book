@@ -46,6 +46,20 @@ def storage_non_grasp_active() -> bool:
     return storage_condition() == "without_held_book"
 
 
+def storage_book_width_mm() -> float:
+    """Return the required per-trial master width; never fall back to 15 mm."""
+    row = _row("storage")
+    try:
+        width = float(row["book_width_mm"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise RuntimeError(
+            "active storage ROC trial has no valid explicit book_width_mm"
+        ) from exc
+    if not np.isfinite(width) or width <= 0.0:
+        raise RuntimeError(f"invalid active storage ROC book_width_mm: {width}")
+    return width
+
+
 def _row(task: str) -> dict[str, str]:
     if not active(task):
         raise RuntimeError(f"ROC live context is not active for {task}")
@@ -78,6 +92,9 @@ def _prepare(
         severity_ranges=_severity(),
         max_attempts=int(os.environ.get(ENV_MAX_ATTEMPTS, "5000")),
     )
+    # Recompute the recorded score from the two ROC masks themselves.  No
+    # natural SAM3 mask participates in the trial IoU definition.
+    actual_iou = roc.mask_iou(gt, generated.mask)
     paths = roc.save_mask_artifacts(directory, rgb_bgr, gt, generated.mask, points, generated)
     depth_path = directory / "input_depth.npy"
     np.save(depth_path, np.asarray(depth), allow_pickle=False)
@@ -88,12 +105,18 @@ def _prepare(
         shutil.copy2(original_prediction, destination)
         original_path = str(destination)
     metadata = {
-        **row, **paths, "actual_iou": generated.iou,
+        **row, **paths, "actual_iou": actual_iou,
+        "actual_iou_definition": "iou(gt_mask, artificial_mask)",
         "error_parameters": generated.parameters, "gt_polygon_points": points,
         "original_prediction_mask_path": original_path,
+        "original_prediction_status": (
+            "available" if original_path else "not_run"
+        ),
         "calculated_grasp_position": None, "calculated_storage_position": None,
-        "success": "", "timestamp": roc.now_iso(), "dry_run": False,
+        "success": "", "task_success": None,
+        "timestamp": roc.now_iso(), "dry_run": False,
         "robot_motion_executed": False, "candidate_attempts": generated.attempts,
+        "task_result_recorded": False,
         "downstream_result_path": "",
     }
     metadata_path = directory / "trial_metadata.json"
@@ -117,50 +140,71 @@ def prepare_storage_override(
     selected_candidate: Any,
     *, evaluate_candidate: Callable[..., Any],
 ) -> Any:
-    """Recalculate only the selected view using one artificial mask."""
-    if not active("storage"):
-        return selected_candidate
-    if not selected_candidate.shot_dir:
-        raise RuntimeError("selected storage candidate has no shot_dir")
-    shot = Path(selected_candidate.shot_dir)
-    rgb_array_path = shot / "input_rgb.npy"
-    if rgb_array_path.is_file():
-        rgb_rgb = np.load(rgb_array_path, allow_pickle=False)
-        rgb_bgr = cv2.cvtColor(np.asarray(rgb_rgb, np.uint8), cv2.COLOR_RGB2BGR)
-    else:
-        rgb_bgr = cv2.imread(str(shot / "input.png"), cv2.IMREAD_COLOR)
-        if rgb_bgr is None:
-            raise FileNotFoundError(shot / "input.png")
-        rgb_rgb = cv2.cvtColor(rgb_bgr, cv2.COLOR_BGR2RGB)
-    depth_raw = np.load(shot / "depth_u16_raw.npy", allow_pickle=False)
-    original = shot / "final_space_mask.png"
-    artificial, _, directory = _prepare(
-        "storage", rgb_bgr, depth_raw, original_prediction=original,
+    """Reject the retired normal-0911 ROC bridge before it can run inference."""
+    del selected_candidate, evaluate_candidate
+    raise RuntimeError(
+        "the legacy Storage_by_Detection0911 ROC bridge is disabled; "
+        "use Storage_integration_ROC.py for spine-plane-only single-view storage ROC"
     )
-    import offline_100test_storage_space_sam3 as storage_recognition
-    from detection.pro_handbook.sam_py_demo import Storage_SAM3
-    params = json.loads((shot / "camera_intrinsics.json").read_text(encoding="utf-8"))
-    intr = Storage_SAM3.intrinsics_from_camera_params(params)
-    spine = storage_recognition.load_npz(shot / "book_spine_masks.npz")
-    ends = storage_recognition.load_npz(shot / "book_end_masks.npz")
-    downstream_dir = directory / "downstream"
-    result = Storage_SAM3.run_from_rgbd(
-        rgb_rgb, depth_raw, intr, float(params["depth_scale"]),
-        shot_dir=downstream_dir, spine_instances=spine, end_instances=ends,
-        apply_legacy_depth_ignore=bool(params.get("legacy_depth_ignore_applied", False)),
-        selected_space_mask_override=artificial,
-    )
-    candidate = evaluate_candidate(
-        label=selected_candidate.label,
-        capture_index=selected_candidate.capture_index,
-        result=result,
-        capture_tcp_pose=selected_candidate.capture_tcp_pose,
-    )
+
+
+def prepare_storage_single_view_artificial_mask(
+    rgb_bgr: np.ndarray,
+    depth_raw: np.ndarray,
+) -> tuple[np.ndarray, Path]:
+    """Create GT/artificial mask immediately after the one ROC RGB-D capture."""
+    artificial, _, directory = _prepare("storage", rgb_bgr, depth_raw)
+    return artificial, directory
+
+
+def record_storage_single_view_geometry(
+    *,
+    directory: Path,
+    shot_dir: Path,
+    capture_tcp_pose: tuple[float, ...],
+    geometry_metadata: dict[str, Any],
+) -> None:
+    """Record frozen artificial segmentation and spine-plane provenance."""
+    del directory
     _update_metadata(
-        downstream_result_path=str(downstream_dir / "geometry_metadata.json"),
-        original_prediction_mask_path=str(directory / "original_prediction_mask.png"),
+        downstream_result_path=str(shot_dir / "geometry_metadata.json"),
+        original_prediction_mask_path="",
+        original_prediction_status="not_run",
+        segmentation_source="artificial_mask",
+        iou_definition="gt_vs_artificial",
+        depth_plane_source="sam3_non_held_book_spine_masks",
+        sam3_status="book_spine_only",
+        sam3_start_count=int(
+            bool(geometry_metadata.get("sam3_service_started_by_trial", False))
+        ),
+        sam3_inference_count=1,
+        sam3_book_spine_inference=True,
+        sam3_book_spine_inference_count=1,
+        sam3_book_end_inference=False,
+        sam3_book_end_inference_count=0,
+        ocr_executed=False,
+        ocr_count=0,
+        storage_capture_mode="single_view",
+        storage_capture_view="View1",
+        storage_capture_count=1,
+        capture_tcp_pose=list(capture_tcp_pose),
+        target_source="artificial_mask",
+        target_pixel_source="artificial_mask",
+        target_depth_source="ransac_plane",
+        physical_width_source="artificial_mask_plus_ransac_plane",
+        natural_selected_space_used=False,
+        natural_classification_used=False,
+        upper_reach_check="not_run",
+        upper_reach_legacy_neighbor_bottom_check="not_run",
+        upper_reach_sam3_dependency=False,
+        artificial_target_height_check=geometry_metadata.get(
+            "artificial_target_height_check"
+        ),
+        held_book_spine_indices=geometry_metadata.get(
+            "held_book_spine_indices", []
+        ),
+        recognition_frozen_before_book_setup=True,
     )
-    return candidate
 
 
 def _metadata_path() -> Path:
@@ -176,6 +220,39 @@ def _update_metadata(**updates: Any) -> dict[str, Any]:
     data.update(updates)
     roc.write_json_atomic(path, data)
     return data
+
+
+def _merge_diagnostic_values(
+    current: dict[str, Any],
+    updates: dict[str, Any],
+) -> dict[str, Any]:
+    merged = dict(current)
+    for key, value in updates.items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = _merge_diagnostic_values(merged[key], value)
+        else:
+            merged[key] = value
+    return merged
+
+
+def record_retrieval_position_diagnostics(updates: dict[str, Any]) -> None:
+    """Persist and print observation-only retrieval position diagnostics."""
+    if not active("retrieval"):
+        return
+    metadata_path = _metadata_path()
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    current = metadata.get("position_diagnostics")
+    if not isinstance(current, dict):
+        current = {}
+    merged = _merge_diagnostic_values(current, roc.json_safe(updates))
+    output_path = metadata_path.parent / "position_diagnostics.json"
+    roc.write_json_atomic(output_path, merged)
+    _update_metadata(
+        position_diagnostics=merged,
+        position_diagnostics_path=str(output_path),
+    )
+    print("\n[ROC POSITION DIAGNOSTICS]\n")
+    print(json.dumps(merged, ensure_ascii=False, indent=2, allow_nan=False))
 
 
 def _open_review(directory: Path) -> None:
@@ -259,8 +336,7 @@ def prepare_non_grasp_insertion_book(
         )
     read_input = input if input_fn is None else input_fn
 
-    print("\nNon-grasp image acquisition and recognition completed.")
-    read_input("Press Enter to open the gripper for insertion-book setup...")
+    print("\nNon-grasp image acquisition and target calculation completed.")
     hand_worker.open_until_full(asynchronous=False)
     _update_metadata(non_grasp_gripper_opened_after_recognition=True)
 
@@ -303,13 +379,18 @@ def set_retrieval_result_context(shot_dir: str | Path) -> None:
         )
 
 
-def record_manual_success(task: str) -> bool:
+def mark_robot_motion_started(task: str) -> None:
+    """Persist a conservative no-auto-retry marker immediately before motion."""
     if not active(task):
-        return False
-    prompt = (
-        "Retrieval completed successfully? [y/n]: "
-        if task == "retrieval" else "Storage completed successfully? [y/n]: "
+        return
+    _update_metadata(
+        robot_motion_executed=True,
+        robot_motion_started_at=roc.now_iso(),
+        task_result_recorded=False,
     )
+
+
+def _record_manual_result(task: str, prompt: str) -> bool:
     while True:
         answer = input(prompt).strip().lower()
         if answer in {"y", "yes", "n", "no"}:
@@ -317,8 +398,10 @@ def record_manual_success(task: str) -> bool:
             break
     data = _update_metadata(
         success=success,
+        task_success=success,
         completed=True,
         robot_motion_executed=True,
+        task_result_recorded=True,
         completed_at=roc.now_iso(),
     )
     row = _row(task)
@@ -327,3 +410,43 @@ def record_manual_success(task: str) -> bool:
     os.environ.pop(ENV_TASK, None)
     os.environ.pop(ENV_TRIAL_ID, None)
     return success
+
+
+def record_manual_success(task: str) -> bool:
+    if not active(task):
+        return False
+    prompt = (
+        "Retrieval completed successfully? [y/n]: "
+        if task == "retrieval" else "Storage completed successfully? [y/n]: "
+    )
+    return _record_manual_result(task, prompt)
+
+
+def record_retrieval_collision_progress(
+    collision_metadata: dict[str, Any],
+) -> None:
+    """Persist collision recovery progress before the operator outcome prompt."""
+    if not active("retrieval"):
+        return
+    _update_metadata(**collision_metadata)
+
+
+def record_retrieval_collision_result(
+    collision_metadata: dict[str, Any] | None,
+) -> bool:
+    """Record an expected J1 collision as a completed ROC task outcome."""
+    if not active("retrieval"):
+        return False
+    if collision_metadata is None:
+        raise ValueError("retrieval collision metadata is required")
+    record_retrieval_collision_progress(collision_metadata)
+    print(
+        "\n[ROC RETRIEVAL COLLISION RESULT]\n\n"
+        "Collision was detected during retrieval.\n"
+        "Robot retreated safely.\n"
+        "Gripper restored to grasp state.\n"
+    )
+    return _record_manual_result(
+        "retrieval",
+        "Was the retrieval task successful? [y/n]: ",
+    )

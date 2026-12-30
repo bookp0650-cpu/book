@@ -1,11 +1,29 @@
 [
   {
+    "book_name": "黒執事",
+    "display_name": "スクウェア・エニックス",
+    "SPEC_1": "枢やな",
+    "SPEC_2": "23",
+    "ISBN_number": "9784757549975",
+    "bookshelf_ID": "1-1-1-4",
+    "book_width": "14"
+  },
+  {
     "book_name": "Fairy Tail",
     "display_name": "講談社",
     "SPEC_1": "真島ヒロ",
     "SPEC_2": "1",
     "ISBN_number": "9784063637717",
     "bookshelf_ID": "1-1-1-1",
+    "book_width": "14"
+  },
+  {
+    "book_name": "銀魂",
+    "display_name": "集英社",
+    "SPEC_1": "空知英秋",
+    "SPEC_2": "8",
+    "ISBN_number": "9784088738444",
+    "bookshelf_ID": "1-1-1-4",
     "book_width": "14"
   },
   {

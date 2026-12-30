@@ -18,7 +18,9 @@ waypoints:
   - -135.4
   - 71.1
   - 154.1
-
+  speed: 2.0
+  accel: 3.0
+  
 - name: p1
   q:
   - -24.1
@@ -28,6 +30,6 @@ waypoints:
   - 94.5
   - 25.1
   - -31.7
-  speed: 1.0
-  accel: 2.0
+  speed: 2.0
+  accel: 3.0
   wait: true

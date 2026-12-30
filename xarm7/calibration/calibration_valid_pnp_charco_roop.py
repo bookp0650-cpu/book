@@ -68,14 +68,17 @@ from xarm7.control.robot_base_coordinate import (
 # user settings
 # =============================================================================
 
-CONFIG_PATH = "Retrieval_integration.yaml"
+CONFIG_PATH = (
+    Path(__file__).resolve().parents[2]
+    / "Retrieval_integration.yaml"
+)
 RESULT_CSV_PATH = (
     Path(__file__).resolve().parent
-    / "charuco_single_board_reaching_eval_live_base_compact_uv_mm_rad.csv"
+    / "charuco_single_board_reaching_eval_live_base_compact_uv_mm_rad_with_z.csv"
 )
 
 HANDEYE_JSON_PATH = (
-    "/home/book/pro_book_SAM3/pro_hand_book_python/xarm7/handeye_pairs/handeye_T_tcp_cam_20260717_223007 copy2.json"
+    "/home/book/pro_book_SAM3/pro_hand_book_python/xarm7/handeye_pairs/handeye_T_tcp_cam_20261026_233751.json"
 )
 
 SIDE = "right"
@@ -207,9 +210,17 @@ ROTATE_DISPLAY_180 = True
 # 旧640x480基準 (344.8, 183.4) を画素比で暫定変換した値。
 # 1280x720では画角・クロップが完全一致しない可能性があるため、
 # 完璧に合った状態を再計測して必ず置き換える。
-EVAL_REF_U_PX = 672.15
-EVAL_REF_V_PX = 269.3
-EVAL_REF_ROLL_RAD = math.radians(1.4)
+EVAL_REF_U_PX = 674.6
+EVAL_REF_V_PX = 309.2
+EVAL_REF_ROLL_RAD = math.radians(-0.56)
+
+# カメラ座標系Zの正解基準値 [mm]。正解位置のPnP Zを入力する。
+# 例: EVAL_REF_Z_MM = 500.0
+# 未設定(None)ではZ_nowだけを表示し、dz/基準Zは空欄でCSV記録する。
+EVAL_REF_Z_MM = 178.2
+
+
+
 
 
 # =============================================================================
@@ -405,6 +416,51 @@ def rotate_uv_180_for_display(point_uv, image_width, image_height):
             (float(image_height) - 1.0) - point_uv[1],
         ],
         dtype=np.float64,
+    )
+
+
+def get_configured_eval_reference_z_mm():
+    """冒頭のEVAL_REF_Z_MMを基準Zとして使用する（ファイル読み書きはしない）。"""
+    if EVAL_REF_Z_MM is None:
+        return None
+    ref_z_mm = float(EVAL_REF_Z_MM)
+    if not np.isfinite(ref_z_mm) or ref_z_mm <= 0.0:
+        raise ValueError("EVAL_REF_Z_MM must be a finite positive value in mm")
+    return ref_z_mm
+
+
+def draw_eval_reference_overlay(debug, image_width, image_height):
+    """元画像の基準u,v,rollを180度回転済みの評価表示上に描く。"""
+    origin_uv = np.array([EVAL_REF_U_PX, EVAL_REF_V_PX], dtype=np.float64)
+    # normalize_roll_for_boardと逆向きの変換でボード+xの元画像角を求める。
+    image_angle_rad = (EVAL_REF_ROLL_RAD - ROLL_OFFSET_RAD) / ROLL_SIGN
+    length_px = 85.0
+    end_uv = origin_uv + length_px * np.array(
+        [math.cos(image_angle_rad), math.sin(image_angle_rad)]
+    )
+    origin_disp = rotate_uv_180_for_display(origin_uv, image_width, image_height)
+    end_disp = rotate_uv_180_for_display(end_uv, image_width, image_height)
+    pt = tuple(np.round(origin_disp).astype(int))
+    end_pt = tuple(np.round(end_disp).astype(int))
+
+    ref_color = (255, 255, 0)  # 黄緑ではなくシアン（BGR）
+    cv2.drawMarker(
+        debug, pt, ref_color,
+        markerType=cv2.MARKER_CROSS, markerSize=36, thickness=2,
+    )
+    cv2.circle(debug, pt, 9, ref_color, 2, cv2.LINE_AA)
+    cv2.line(debug, pt, end_pt, ref_color, 2, cv2.LINE_AA)
+    label = (
+        f"REF ({EVAL_REF_U_PX:.1f}, {EVAL_REF_V_PX:.1f}) "
+        f"roll={math.degrees(EVAL_REF_ROLL_RAD):+.2f} deg"
+    )
+    # 基準点の下に表示。文字が画像外に出ないように位置を補正する。
+    text_w = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.48, 1)[0][0]
+    label_x = max(3, min(pt[0] + 14, image_width - text_w - 3))
+    label_y = max(20, min(pt[1] + 30, image_height - 8))
+    cv2.putText(
+        debug, label, (label_x, label_y),
+        cv2.FONT_HERSHEY_SIMPLEX, 0.48, ref_color, 1, cv2.LINE_AA,
     )
 
 
@@ -1009,6 +1065,7 @@ def capture_charuco_pose(
     pose_buffer = deque(maxlen=pose_average_window)
     metadata_buffer = deque(maxlen=pose_average_window)
     eval_pixel_buffer = deque(maxlen=pose_average_window)
+    ref_z_mm = get_configured_eval_reference_z_mm() if require_eval_pixel else None
 
     clahe = cv2.createCLAHE(
         clipLimit=CLAHE_CLIP_LIMIT,
@@ -1029,7 +1086,7 @@ def capture_charuco_pose(
     print("\n======================================")
     print(stage_name)
     print("Position source : ChArUco + solvePnP")
-    print("Depth           : NOT USED")
+    print("Camera Z source : ChArUco solvePnP (NOT RealSense depth)")
     print(
         "Color stream    :",
         f"{stream_width} x {stream_height} @ {stream_fps} fps",
@@ -1049,6 +1106,9 @@ def capture_charuco_pose(
     print(f"{point_label} board mm :", point_board_m * 1000.0)
     if require_eval_pixel:
         print("Required ChArUco IDs:", EVAL_CHARUCO_ID, EVAL_RIGHT_CHARUCO_ID)
+        print("Reference u,v,roll:", EVAL_REF_U_PX, EVAL_REF_V_PX,
+              math.degrees(EVAL_REF_ROLL_RAD), "deg")
+        print("Reference camera Z [mm]:", ref_z_mm)
     print("ENTER : average pose and confirm")
     print("r     : reset average buffer")
     print("p     : gray / clahe / adaptive を切り替える")
@@ -1136,6 +1196,10 @@ def capture_charuco_pose(
                     dist_coeffs,
                     reprojection_scale=reprojection_scale,
                 )
+
+            # 正解基準点・基準rollは検出成否にかかわらず表示する。
+            if require_eval_pixel:
+                draw_eval_reference_overlay(debug, display_width, display_height)
 
             if pose_result is not None:
                 mean_error = pose_result["mean_reprojection_error_px"]
@@ -1329,6 +1393,22 @@ def capture_charuco_pose(
                             190,
                             (0, 255, 255),
                         )
+                if require_eval_pixel:
+                    z_now_mm = float(point_cam_mm[2])
+                    if ref_z_mm is None:
+                        put_text(
+                            debug,
+                            f"Z_cam={z_now_mm:.2f} mm  Z_ref=unset (set EVAL_REF_Z_MM)",
+                            217, (255, 255, 0), scale=0.53,
+                        )
+                    else:
+                        dz_mm_live = z_now_mm - ref_z_mm
+                        put_text(
+                            debug,
+                            f"Z_cam={z_now_mm:.2f} Z_ref={ref_z_mm:.2f} "
+                            f"dz={dz_mm_live:+.2f} mm",
+                            217, (255, 255, 0), scale=0.53,
+                        )
             else:
                 visible_count = 0 if charuco_ids is None else len(charuco_ids)
                 put_text(
@@ -1435,6 +1515,7 @@ def capture_charuco_pose(
                     "tvec_m": T_cam_board_average_m[:3, 3].copy(),
                     "point_board_m": point_board_m.copy(),
                     "point_camera_m": point_info["point_camera_m"],
+                    "reference_z_mm": ref_z_mm if require_eval_pixel else None,
                     "point_uv_projected": point_info["point_uv"],
                     "point_uv": direct_eval["uv"],
                     "image_angle_rad_projected": point_info["image_angle_rad"],
@@ -1537,6 +1618,12 @@ def build_post_reaching_evaluation(arm, post_capture):
     pixel_error = float(np.linalg.norm(delta_uv))
     droll_rad = eval_roll_rad - EVAL_REF_ROLL_RAD
 
+    # 同じ評価点のcamera座標系Zを比較する（奥方向がプラス）。
+    eval_z_mm = float(eval_camera_mm[2])
+    ref_z_mm = post_capture.get("reference_z_mm")
+    ref_z_mm = None if ref_z_mm is None else float(ref_z_mm)
+    dz_mm = None if ref_z_mm is None else eval_z_mm - ref_z_mm
+
     uv_mm = pixel_delta_to_image_plane_mm(
         current_uv_px=eval_uv,
         reference_uv_px=ref_uv,
@@ -1554,6 +1641,9 @@ def build_post_reaching_evaluation(arm, post_capture):
         "eval_roll_rad": float(eval_roll_rad),
         "ref_uv_px": ref_uv,
         "ref_roll_rad": float(EVAL_REF_ROLL_RAD),
+        "eval_cam_z_mm": eval_z_mm,
+        "ref_cam_z_mm": ref_z_mm,
+        "dz_mm": dz_mm,
         "delta_uv_px": delta_uv,
         "pixel_error_px": pixel_error,
         "delta_uv_mm": (
@@ -1597,6 +1687,7 @@ def print_post_reaching_evaluation(evaluation):
     print("[temporary reference]")
     print("u, v [px] =", evaluation["ref_uv_px"])
     print("roll [rad] =", evaluation["ref_roll_rad"])
+    print("camera Z reference [mm] =", evaluation["ref_cam_z_mm"])
     print("---------------------------------------------------")
     print("[error]")
     print("du, dv [px] =", evaluation["delta_uv_px"])
@@ -1606,6 +1697,8 @@ def print_post_reaching_evaluation(evaluation):
         print("2D image-plane error [mm] =", evaluation["image_plane_error_mm"])
         print("evaluation depth [mm] =", evaluation["evaluation_depth_mm"])
     print("droll [rad] =", evaluation["droll_rad"])
+    print("post camera Z [mm] =", evaluation["eval_cam_z_mm"])
+    print("dz = Z_now - Z_ref [mm] =", evaluation["dz_mm"])
     print("---------------------------------------------------")
     print("[evaluation point: camera frame]")
     print("position [mm] =", evaluation["eval_point_camera_mm"])
@@ -1654,6 +1747,9 @@ def append_result_csv(pre_capture, target_base_mm, evaluation):
         "droll_rad",
         "post_reprojection_mean_px",
         "post_detected_corner_count",
+        "post_eval_cam_z_mm",
+        "ref_cam_z_mm",
+        "dz_mm",
     ]
 
     row = [
@@ -1682,12 +1778,23 @@ def append_result_csv(pre_capture, target_base_mm, evaluation):
         f"{evaluation['droll_rad']:.6f}",
         f"{evaluation['mean_reprojection_error_px']:.6f}",
         str(evaluation["detected_corner_count"]),
+        f"{evaluation['eval_cam_z_mm']:.3f}",
+        "" if evaluation["ref_cam_z_mm"] is None else f"{evaluation['ref_cam_z_mm']:.3f}",
+        "" if evaluation["dz_mm"] is None else f"{evaluation['dz_mm']:+.3f}",
     ]
 
     if len(header) != len(row):
         raise RuntimeError(
             f"CSV column mismatch: header={len(header)}, row={len(row)}"
         )
+
+    if file_exists:
+        with csv_path.open("r", newline="", encoding="utf-8") as f:
+            saved_header = next(csv.reader(f), None)
+        if saved_header not in (None, header):
+            raise RuntimeError(
+                f"Existing CSV columns differ; refusing to append corrupt rows: {csv_path}"
+            )
 
     with csv_path.open("a", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)

@@ -1,0 +1,346 @@
+[
+  {
+    "book_name": "欣喜の風",
+    "display_name": "祥伝社文庫",
+    "SPEC_1": "井川香四郎1957- 小杉健治1947- 佐々木裕一",
+    "ISBN_number": "9784396341954",
+    "bookshelf_ID": "1-3-3-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "1000億ドルの消えた黄金伝説",
+    "display_name": "青春best文庫",
+    "SPEC_1": "知的冒険倶楽部",
+    "ISBN_number": "9784413083379",
+    "bookshelf_ID": "1-3-3-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "あなしん初期作品集「3+1サンプライチ」",
+    "display_name": "講談社",
+    "SPEC_1": "あなしん",
+    "ISBN_number": "9784063658705",
+    "bookshelf_ID": "1-3-3-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "はじめの一歩",
+    "display_name": "講談社",
+    "SPEC_1": "森川ジョージ",
+    "SPEC_2": "5",
+    "ISBN_number": "9784063116083",
+    "bookshelf_ID": "1-3-3-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "天才はあきらめた",
+    "display_name": "朝日文庫",
+    "SPEC_1": "山里亮太",
+    "ISBN_number": "9784022619365",
+    "bookshelf_ID": "1-3-3-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "こちら葛飾区亀有公園前派出所",
+    "display_name": "集英社",
+    "SPEC_1": "秋本治",
+    "SPEC_2": "26",
+    "ISBN_number": "9784088528366",
+    "bookshelf_ID": "1-3-3-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "銀魂五年生",
+    "display_name": "集英社",
+    "SPEC_1": "空知英秋",
+    "SPEC_2": "2",
+    "ISBN_number": "9784088748054",
+    "bookshelf_ID": "1-3-3-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ドラゴンボール",
+    "display_name": "集英社",
+    "SPEC_1": "鳥山明",
+    "SPEC_2": "26",
+    "ISBN_number": "9784088514161",
+    "bookshelf_ID": "1-3-3-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "浦安鉄筋家族",
+    "display_name": "秋田書店",
+    "SPEC_1": "浜岡賢次",
+    "SPEC_2": "21",
+    "ISBN_number": "9784253057516",
+    "bookshelf_ID": "1-3-3-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "君に届け",
+    "display_name": "集英社",
+    "SPEC_1": "椎名軽穂",
+    "SPEC_2": "15",
+    "ISBN_number": "9784088467382",
+    "bookshelf_ID": "1-3-3-2",
+    "book_width": "14"
+  },
+  {
+    "book_name": "これは経費で落ちません!",
+    "display_name": "集英社オレンジ文庫",
+    "SPEC_1": "青木祐子",
+    "SPEC_2": "12",
+    "ISBN_number": "9784086805810",
+    "bookshelf_ID": "1-3-3-3",
+    "book_width": "14"
+  },
+  {
+    "book_name": "こちら葛飾区亀有公園前派出所",
+    "display_name": "集英社",
+    "SPEC_1": "秋本治",
+    "SPEC_2": "51",
+    "ISBN_number": "9784088520933",
+    "bookshelf_ID": "1-3-3-3",
+    "book_width": "14"
+  },
+  {
+    "book_name": "武蔵坊弁慶",
+    "display_name": "講談社文庫",
+    "SPEC_1": "富田常雄",
+    "SPEC_2": "9",
+    "ISBN_number": "9784061838017",
+    "bookshelf_ID": "1-3-3-3",
+    "book_width": "14"
+  },
+  {
+    "book_name": "人形草紙あやつり左近",
+    "display_name": "集英社",
+    "SPEC_1": "小畑健",
+    "SPEC_2": "4",
+    "ISBN_number": "9784088720241",
+    "bookshelf_ID": "1-3-3-3",
+    "book_width": "14"
+  },
+  {
+    "book_name": "銀魂",
+    "display_name": "JUMP J BOOKS",
+    "SPEC_1": "空知英秋 大崎知仁",
+    "ISBN_number": "9784087032994",
+    "bookshelf_ID": "1-3-3-3",
+    "book_width": "14"
+  },
+  {
+    "book_name": "キミのとなりで青春中。",
+    "display_name": "小学館",
+    "SPEC_1": "藤沢志月",
+    "SPEC_2": "5",
+    "ISBN_number": "9784091333933",
+    "bookshelf_ID": "1-3-3-3",
+    "book_width": "14"
+  },
+  {
+    "book_name": "罪の余白",
+    "display_name": "角川文庫",
+    "SPEC_1": "芦沢央",
+    "ISBN_number": "9784041023877",
+    "bookshelf_ID": "1-3-3-3",
+    "book_width": "14"
+  },
+  {
+    "book_name": "家政婦さんっ!",
+    "display_name": "魔法のiらんど文庫",
+    "SPEC_1": "きたこ",
+    "SPEC_2": "1",
+    "ISBN_number": "9784048861038",
+    "bookshelf_ID": "1-3-3-3",
+    "book_width": "14"
+  },
+  {
+    "book_name": "刷ったもんだ!",
+    "display_name": "講談社",
+    "SPEC_1": "染谷みのる",
+    "SPEC_2": "05",
+    "ISBN_number": "9784065259061",
+    "bookshelf_ID": "1-3-3-3",
+    "book_width": "14"
+  },
+  {
+    "book_name": "浦安鉄筋家族",
+    "display_name": "秋田書店",
+    "SPEC_1": "浜岡賢次",
+    "SPEC_2": "22",
+    "ISBN_number": "9784253057523",
+    "bookshelf_ID": "1-3-3-3",
+    "book_width": "14"
+  },
+  {
+    "book_name": "Aコース",
+    "display_name": "幻冬舎文庫",
+    "SPEC_1": "山田悠介",
+    "ISBN_number": "9784344405806",
+    "bookshelf_ID": "1-3-3-4",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ドラゴンボール",
+    "display_name": "集英社",
+    "SPEC_1": "鳥山明",
+    "SPEC_2": "10",
+    "ISBN_number": "9784088518404",
+    "bookshelf_ID": "1-3-3-4",
+    "book_width": "14"
+  },
+  {
+    "book_name": "神様のオルゴール",
+    "display_name": "集英社",
+    "SPEC_1": "水沢めぐみ",
+    "SPEC_2": "1",
+    "ISBN_number": "9784088563015",
+    "bookshelf_ID": "1-3-3-4",
+    "book_width": "14"
+  },
+  {
+    "book_name": "春待つ僕ら",
+    "display_name": "講談社",
+    "SPEC_1": "あなしん",
+    "SPEC_2": "9",
+    "ISBN_number": "9784065111178",
+    "bookshelf_ID": "1-3-3-4",
+    "book_width": "14"
+  },
+  {
+    "book_name": "こちら葛飾区亀有公園前派出所",
+    "display_name": "集英社",
+    "SPEC_1": "秋本治",
+    "SPEC_2": "53",
+    "ISBN_number": "9784088520957",
+    "bookshelf_ID": "1-3-3-4",
+    "book_width": "14"
+  },
+  {
+    "book_name": "望み",
+    "display_name": "角川文庫",
+    "SPEC_1": "雫井脩介",
+    "ISBN_number": "9784041082096",
+    "bookshelf_ID": "1-3-3-4",
+    "book_width": "14"
+  },
+  {
+    "book_name": "人形草紙あやつり左近",
+    "display_name": "集英社",
+    "SPEC_1": "小畑健",
+    "SPEC_2": "3",
+    "ISBN_number": "9784088720234",
+    "bookshelf_ID": "1-3-3-4",
+    "book_width": "14"
+  },
+  {
+    "book_name": "GIANT KILLING",
+    "display_name": "講談社",
+    "SPEC_1": "ツジトモ",
+    "SPEC_2": "38",
+    "ISBN_number": "9784063885590",
+    "bookshelf_ID": "1-3-3-4",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ラストイニング",
+    "display_name": "小学館",
+    "SPEC_1": "中原裕",
+    "SPEC_2": "34",
+    "ISBN_number": "9784091846051",
+    "bookshelf_ID": "1-3-3-4",
+    "book_width": "14"
+  },
+  {
+    "book_name": "涙の海で眠りましょう",
+    "display_name": "講談社X文庫. Teen's heart 珊瑚物語 ; 2",
+    "SPEC_1": "小林深雪",
+    "ISBN_number": "9784061993624",
+    "bookshelf_ID": "1-3-3-4",
+    "book_width": "14"
+  },
+  {
+    "book_name": "浦安鉄筋家族",
+    "display_name": "秋田書店",
+    "SPEC_1": "浜岡賢次",
+    "SPEC_2": "20",
+    "ISBN_number": "9784253054539",
+    "bookshelf_ID": "1-3-3-5",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ドラゴンボール",
+    "display_name": "集英社",
+    "SPEC_1": "鳥山明",
+    "SPEC_2": "21",
+    "ISBN_number": "9784088516189",
+    "bookshelf_ID": "1-3-3-5",
+    "book_width": "14"
+  },
+  {
+    "book_name": "神戸電鉄殺人事件",
+    "display_name": "新潮文庫",
+    "SPEC_1": "西村京太郎",
+    "ISBN_number": "9784101285351",
+    "bookshelf_ID": "1-3-3-5",
+    "book_width": "14"
+  },
+  {
+    "book_name": "薄桜鬼",
+    "display_name": "B's-log文庫",
+    "SPEC_1": "矢島さら",
+    "SPEC_2": "1",
+    "ISBN_number": "9784047270237",
+    "bookshelf_ID": "1-3-3-5",
+    "book_width": "14"
+  },
+  {
+    "book_name": "家鳴り",
+    "display_name": "集英社文庫 ; し23-10",
+    "SPEC_1": "篠田節子",
+    "ISBN_number": "9784087468854",
+    "bookshelf_ID": "1-3-3-5",
+    "book_width": "14"
+  },
+  {
+    "book_name": "春雷",
+    "display_name": "祥伝社文庫",
+    "SPEC_1": "葉室麟",
+    "ISBN_number": "9784396343484",
+    "bookshelf_ID": "1-3-3-5",
+    "book_width": "14"
+  },
+  {
+    "book_name": "鉄塔のひと",
+    "display_name": "新潮文庫",
+    "SPEC_1": "椎名誠",
+    "ISBN_number": "9784101448213",
+    "bookshelf_ID": "1-3-3-5",
+    "book_width": "14"
+  },
+  {
+    "book_name": "俺と師匠とブルーボーイとストリッパー",
+    "display_name": "角川文庫",
+    "SPEC_1": "桜木紫乃",
+    "ISBN_number": "9784041141007",
+    "bookshelf_ID": "1-3-3-5",
+    "book_width": "14"
+  },
+  {
+    "book_name": "セゾン",
+    "display_name": "日経ビジネス人文庫",
+    "SPEC_1": "鈴木哲也1969-編集者",
+    "ISBN_number": "9784296118533",
+    "bookshelf_ID": "1-3-3-5",
+    "book_width": "14"
+  },
+  {
+    "book_name": "ファーストラヴ",
+    "display_name": "文春文庫",
+    "SPEC_1": "島本理生",
+    "ISBN_number": "9784167914356",
+    "bookshelf_ID": "1-3-3-5",
+    "book_width": "14"
+  }
+]

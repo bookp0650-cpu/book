@@ -1,0 +1,40 @@
+[
+  {
+    "measurement_id": 1,
+    "timestamp": "2026-12-04T19:52:55.910+09:00",
+    "mode": "normal",
+    "pose_label": "retrieval_pose_test01",
+    "input_mm": 20.0,
+    "current_A": 0.9284,
+    "current_B": -8.7664,
+    "corrected_width_mm": 30.984920292977165,
+    "calculation_start_steps": null,
+    "start_steps": null,
+    "increment_steps": null,
+    "unclipped_target_steps": null,
+    "target_steps": null,
+    "clipped": null,
+    "gravity": false,
+    "send_attempt_target_steps": null,
+    "sent_target_steps": null,
+    "send_status": null,
+    "arrival_steps": null,
+    "arrival_velocity_raw": null,
+    "arrival_status": "not_started",
+    "measured_mm": null,
+    "signed_error_mm": null,
+    "absolute_error_mm": null,
+    "w_hat_mm": null,
+    "reference_start_steps": null,
+    "start_action": "CLOSE",
+    "conditions_confirmed": null,
+    "status": "aborted",
+    "exclusion_reasons": [
+      "measurement_incomplete",
+      "arrival_not_confirmed",
+      "missing_measurement",
+      "conditions_not_confirmed"
+    ],
+    "error": "KeyboardInterrupt: "
+  }
+]
