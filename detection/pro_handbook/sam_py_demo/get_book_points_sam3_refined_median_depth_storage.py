@@ -652,6 +652,7 @@ def run_capture_and_pca_offline_sam3_refined_median_depth(
         refinement = {
             "mode": mode,
             "selection_mode": selection_mode,
+            "sam3_book_candidate_count": len(candidates), 
             "refinement_method": "largest_connected_component_without_ocr",
             "axis_uv": None,
             "raw_component_count": n - 1,

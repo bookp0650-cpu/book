@@ -41,7 +41,7 @@ from std_msgs.msg import Bool, Int32, String
 from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy
 
 from xarm7.control.xarm7 import (
-    XArm7,
+    XArm7, INSERT_DZ, LAST_BOOK_EXTRA_Z_MM,
     RETRIEVAL_DX,
     TCP_VEL_1,
     TCP_ACC_1,
@@ -123,8 +123,14 @@ START_BOOK_INDEX = 0
 CONTAINER_PICK_SIDE = "right"
 MAX_STORAGE_INSERT_RETRIES = 3
 
-# 再認識時は挿入前への退避位置からZ+150 mm、Y+80 mmを同時に直線移動。
-# Xおよび姿勢角は維持する。Y移動は通常リトライ時のみ。
+# Container only. Shelf insertion and current thresholds are unchanged.
+CONTAINER_INSERT_VELOCITY_MM_S = 40.0
+CONTAINER_INSERT_ACCELERATION_MM_S2 = 50.0
+CONTAINER_RETRACT_VELOCITY_MM_S = 330.0
+CONTAINER_RETRACT_ACCELERATION_MM_S2 = 220.0
+CONTAINER_RETRY_PHOTO_DZ_MM = 250.0
+
+# Existing final retreat / interrupted-insertion recovery only.
 CONTAINER_RETRY_UP_MM = 150.0
 CONTAINER_RETRY_Y_MM = 80.0
 # 退避速度・加速度
@@ -683,11 +689,14 @@ def raise_for_container_retry(node, monitor, capture_pose, label, *, move_y=True
     final_target[1] += y_mm
     final_target[2] += up_mm
 
-    # 従来の撮影高さを超えない既存の制限は維持する。
+    # 撮影高さまでの範囲で上昇量を調整し、復帰を継続する。
+    if current[2] > capture_z:
+        raise RuntimeError("Current TCP already exceeds capture Z")
     if final_target[2] > capture_z:
-        raise RuntimeError(
-            f"Retry Z target {final_target[2]:.2f} mm exceeds initial capture "
-            f"Z {capture_z:.2f} mm; upward retreat cancelled"
+        final_target[2] = capture_z
+        up_mm = float(final_target[2] - current[2])
+        node.get_logger().warn(
+            f"[RETRY] upward distance adjusted to {up_mm:.2f} mm"
         )
 
     def move_and_verify(target, step):
@@ -722,7 +731,7 @@ def raise_for_container_retry(node, monitor, capture_pose, label, *, move_y=True
             raise RuntimeError(f"Container retry {step} retreat target not reached")
         return actual
 
-    # 通常リトライはY/Z同時のMoveL 1回。打ち切り時は従来どおりZのみ。
+    # P7経由の復帰ではZのみを使用。
     step = "yz" if y_mm != 0.0 else "z"
     node.get_logger().info(
         f"[RETRY MOVE LINEAR] X={current[0]:.2f}, "
@@ -770,6 +779,70 @@ def organize_container_capture(shot_dir):
         raise
     print(f"[CONTAINER CAPTURE] recognition outputs: {destination}")
     return destination
+
+
+def retry_photo_tcp(monitor, expected):
+    verify_container_idle(monitor)
+    if arm.arm.mode != 0:
+        raise RuntimeError("Position mode required for container retry")
+    actual = checked_pose(arm.get_tcp_pose(is_radian=True)).copy()
+    require_pose(actual, expected)
+    return actual
+
+
+def lift_for_retry_photo(node, monitor, pre):
+    """Robot-base +Z from this attempt's measured pre-insertion position."""
+    start = retry_photo_tcp(monitor, pre)
+    dz = float(CONTAINER_RETRY_PHOTO_DZ_MM)
+    if not 0 < dz <= 250.0:
+        raise ValueError("Invalid container retry photo rise")
+    target = start.copy()
+    target[2] += dz
+    api = arm.arm
+    # Pointwise reachability only. Cannot detect external obstacles.
+    for distance in np.linspace(0., dz, math.ceil(dz/50.) + 1)[1:]:
+        verify_container_idle(monitor)
+        point = start.copy()
+        point[2] += distance
+        code, limited = api.is_tcp_limit(point.tolist(), is_radian=True)
+        if code != 0 or limited is None or limited:
+            raise RuntimeError(f"Retry TCP limit query failed or limited at +{distance} mm")
+        code, q = api.get_inverse_kinematics(point.tolist(), input_is_radian=True,
+                                             return_is_radian=True)
+        q = np.asarray(q, dtype=float)
+        if code != 0 or q.shape != (7,) or not np.isfinite(q).all():
+            raise RuntimeError(f"Retry Z IK unavailable at +{distance} mm")
+        code, limited = api.is_joint_limit(q.tolist(), is_radian=True)
+        if code != 0 or limited is None or limited:
+            raise RuntimeError(f"Retry joint limits invalid at +{distance} mm")
+    retry_photo_tcp(monitor, start)
+    print(f"[RETRY PHOTO] base Z {start[2]:.2f} -> {target[2]:.2f} mm "
+          f"(+{dz:.1f} mm), XY/RPY unchanged", flush=True)
+    ret = safe_motion(
+        lambda: arm._moveL(target.tolist(), velocity=CONTAINER_RETRY_UP_VELOCITY,
+                           acceleration=CONTAINER_RETRY_UP_ACCELERATION, asynchronous=False),
+        monitor, "container_retry_z_photo")
+    if _ret_code(ret) != 0:
+        raise RuntimeError(f"Retry Z lift failed: {ret}")
+    return retry_photo_tcp(monitor, target)
+
+
+def retry_home_p7(node, monitor, p7):
+    verify_container_idle(monitor)
+    return_to_capture_tcp_pose(node, monitor, p7, "storage_retry_return_capture")
+    retry_photo_tcp(monitor, p7)
+    move_to_container_capture_p7(node, monitor)
+    verify_container_p7(monitor)
+
+
+def retry_last_book(shot_dir, was_last):
+    # P7's fixed pixel bounds are not valid in the raised view.
+    info = json.loads((Path(shot_dir) / "mask_refinement_result.json").read_text(encoding="utf-8"))
+    count = info.get("sam3_book_candidate_count")
+    if (info.get("selection_mode") != "rightmost" or type(count) is not int or count < 1
+            or (was_last and count != 1)):
+        raise ContainerRecognitionError("Uncertain retry view / last-book classification")
+    return bool(was_last)
 
 
 def recognize_container_book(node, warm_camera=None):
@@ -987,6 +1060,115 @@ def _plan_tcp_reprojection_x_correction(measurement, roll_deg, tcp_pose):
     }
 
 
+# 1280x720、撮影姿勢固定。背表紙の左境界（赤点の座標ではない）
+LEFT_MIN, LEFT_MAX = 75, 115
+
+
+def is_last_book(shot_dir, side, roll):
+    from PIL import Image
+    root = Path(shot_dir)
+    info = json.loads((root / "mask_refinement_result.json").read_text(encoding="utf-8"))
+    n = info.get("sam3_book_candidate_count")
+    if info.get("selection_mode") != "rightmost" or type(n) is not int or n < 1:
+        raise RuntimeError("Missing rightmost candidate count. Check sam3_book_candidate_count in recognition results")
+    if n > 1:
+        print(f"[CONTAINER] candidates={n} normal tracking")
+        return False
+    with Image.open(root / "selected_mask_refined.png") as im:
+        if im.size != (1280,720):
+            raise RuntimeError("Unexpected mask size")
+        mask = np.asarray(im.convert("L")) > 0
+    rows = mask[270:450]
+    rows = rows[rows.any(axis=1)]
+    if len(rows) < 135:
+        raise RuntimeError("Insufficient central spine mask")
+    left = rows.argmax(axis=1)
+    width = 1280 - rows[:, ::-1].argmax(axis=1) - left
+    x = float(np.median(left))
+    w = float(np.median(width))
+    print(f"[CONTAINER] candidates=1 left_x={x} width={w}")
+    if x > LEFT_MAX:
+        return False
+    if (x < LEFT_MIN or not 15 <= w <= 80 or np.ptp(np.percentile(left,[10,90])) > 25
+            or side != "right" or not np.isfinite(roll) or abs(roll) >= np.pi/2):
+        raise RuntimeError("Single left spine uncertain; approach cancelled")
+    print("[LAST BOOK] fixed TCP approach")
+    return True
+
+
+def reach_while_opening(node, monitor, hand_worker, book_width, move, label):
+    """コンテナ専用。アームはメインスレッド、開動作だけ並列化する。"""
+    if not np.isfinite(book_width) or book_width <= 0:
+        raise ValueError("Invalid container book width")
+
+    def check():
+        if _lift_estop_sent or not rclpy.ok():
+            raise RuntimeError("Container approach cancelled")
+
+    def open_hand():
+        check()
+        return safe_hand_open(hand_worker, book_width + 10.0)
+
+    check()
+    assert_xarm_normal(node, label)
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="container_open") as pool:
+        opening = pool.submit(open_hand)
+
+        def guarded_move():
+            check()
+            if opening.done():
+                opening.result()
+            ret = move()
+            if _ret_code(ret) != 0:
+                raise RuntimeError(f"{label}: MoveL failed: {ret}")
+            return ret
+
+        try:
+            safe_motion(guarded_move, monitor, label)
+            check()
+            assert_xarm_normal(node, label)
+            updated = opening.result()
+            check()
+            assert_xarm_normal(node, label)
+            return updated
+        except BaseException:
+            opening.cancel()
+            raise
+
+
+def container_reaching(node, monitor, hand_worker, p_robot_mm,
+                       adjusted_roll, side, book_width, shot_dir, label, *, retry_fixed=None):
+    """Use P7 pixel criteria only on the original P7 image."""
+    fixed = is_last_book(shot_dir, side, adjusted_roll) if retry_fixed is None else retry_fixed
+    if not fixed:
+        result = tracked_container_reaching(
+            node, monitor, hand_worker, p_robot_mm, adjusted_roll, side,
+            book_width, shot_dir, label)
+        return (*result, False)
+
+    def check():
+        if _lift_estop_sent or not rclpy.ok():
+            raise RuntimeError("Last book approach cancelled")
+        assert_xarm_normal(node, label)
+
+    if not np.isfinite(book_width) or book_width <= 0:
+        raise RuntimeError("Invalid book width")
+    check()
+    (Path(shot_dir) / "adjusted_roll.json").write_text(json.dumps({
+        "mode": "last_book_fixed",
+        "adjusted_roll_rad": float(adjusted_roll),
+        "adjusted_roll_deg": float(np.degrees(adjusted_roll))
+    }, indent=2), encoding="utf-8")
+    hand_worker = reach_while_opening(
+        node, monitor, hand_worker, book_width,
+        lambda: arm.move_to_storage_last_book_container(), label + "_last_book",
+    )
+    pose = np.asarray(arm.get_tcp_pose(is_radian=True), dtype=float).reshape(6)
+    if not np.isfinite(pose).all():
+        raise RuntimeError("Invalid last book TCP")
+    return hand_worker, pose.tolist(), "enter", True
+
+
 def tracked_container_reaching(node, monitor, hand_worker, p_robot_mm,
                                adjusted_roll, side, book_width, shot_dir, label):
     (Path(shot_dir) / "adjusted_roll.json").write_text(
@@ -997,13 +1179,12 @@ def tracked_container_reaching(node, monitor, hand_worker, p_robot_mm,
     tracker = ReachingBookTracker(shot_dir=shot_dir).start()
     tracker_stopped = False
     try:
-        safe_motion(
+        hand_worker = reach_while_opening(
+            node, monitor, hand_worker, book_width,
             lambda: arm.move_to_storage_target_xyz_and_roll_container(
                 p_robot_mm=p_robot_mm, d_roll_rad=adjusted_roll, side=side),
-            monitor, label,
+            label,
         )
-        assert_xarm_normal(node, label)
-        hand_worker = safe_hand_open(hand_worker, book_width + 10.0)  # container only, mm
         result = tracker.measure()
         # 2回目は補正後の現在画像で再計測する。リーチングは繰り返さない。
         initial_x = float(np.asarray(arm.get_tcp_pose(is_radian=True), dtype=float)[0])
@@ -1583,6 +1764,273 @@ def _stop_barcode_ocr():
     print(f"[OCR BARCODE] shutdown returned in {time.monotonic()-t0:.3f}s", flush=True)
 
 
+# 同じ launch セッションの挿入中だけ再開可能。把持後の再実行は禁止。
+def resume_path():
+    path = os.environ.get("BOOK_INSERT_STATE")
+    return Path(path) if path else None
+
+
+def mark_insert(index, retries, pre, capture, last, height):
+    path = resume_path()
+    if path is None:
+        return
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(dict(stage="INSERT", index=index, retries=retries,
+                                   job=_job_hash, pre=checked_pose(pre).tolist(),
+                                   capture=checked_pose(capture).tolist(), last=bool(last),
+                                   dz=INSERT_DZ + (LAST_BOOK_EXTRA_Z_MM if last else 0),
+                                   height=float(height)), allow_nan=False), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def end_insert():
+    path = resume_path()
+    if path is not None:
+        path.unlink(missing_ok=True)
+
+
+def read_resume():
+    if os.environ.get("BOOK_RESUME_INSERT") != "1":
+        return None
+    state = json.loads(resume_path().read_text(encoding="utf-8"))
+    if (state.get("stage") != "INSERT" or state.get("job") != _job_hash
+            or type(state["index"]) is not int or state["index"] < 0
+            or type(state["retries"]) is not int
+            or not 0 <= state["retries"] < MAX_STORAGE_INSERT_RETRIES):
+        raise RuntimeError("No matching insertion checkpoint or retry limit reached")
+    return state
+
+
+def verify_container_idle(monitor=None):
+    if (_lift_stop_requested.is_set() or _lift_estop_sent or not rclpy.ok()
+            or (monitor is not None and monitor.is_abnormal())):
+        raise RuntimeError("Container recovery interrupted")
+    state = arm.get_state()
+    err, warn = arm.get_err_warn()
+    if state != 2 or err != 0 or warn != 0:
+        raise RuntimeError(f"Expected idle: state={state}, err={err}, warn={warn}")
+
+
+def verify_container_p7(monitor=None):
+    verify_container_idle(monitor)
+    code, q = arm.arm.get_servo_angle(is_radian=False)
+    q = np.asarray(q, dtype=float)
+    if (code != 0 or q.shape != (7,) or not np.isfinite(q).all()
+            or np.max(np.abs(q - CONTAINER_CAPTURE_P7_DEG)) > 1.0):
+        raise RuntimeError("P7 not verified. No automatic motion from unknown pose.")
+
+
+def checked_pose(value):
+    pose = np.asarray(value, dtype=float)
+    if pose.shape != (6,) or not np.isfinite(pose).all():
+        raise RuntimeError("Invalid TCP pose")
+    return pose
+
+
+def require_pose(actual, expected, tol=1.5):
+    actual, expected = checked_pose(actual), checked_pose(expected)
+    rot = (Rotation.from_euler("xyz", expected[3:]).inv()
+           * Rotation.from_euler("xyz", actual[3:]))
+    if np.linalg.norm(actual[:3]-expected[:3]) > tol or np.degrees(rot.magnitude()) > 1:
+        raise RuntimeError("TCP outside verified recovery path")
+
+
+def validate_segment(record, current):
+    pre = checked_pose(record["pre"])
+    capture = checked_pose(record["capture"])
+    cur = checked_pose(current)
+    if type(record["last"]) is not bool:
+        raise RuntimeError("Invalid insertion variant")
+    dz = INSERT_DZ + (LAST_BOOK_EXTRA_Z_MM if record["last"] else 0)
+    vector = np.array([dz * (4.0/15.0), 0., -dz])
+    if (not math.isfinite(dz) or dz <= 0 or dz != record["dz"]
+            or pre[2] + CONTAINER_RETRY_UP_MM > capture[2]):
+        raise RuntimeError("Changed insertion geometry or insufficient Z clearance")
+    fraction = np.dot(cur[:3]-pre[:3], vector) / np.dot(vector, vector)
+    nearest = pre.copy()
+    nearest[:3] += np.clip(fraction, 0., 1.) * vector
+    require_pose(cur, nearest)
+    return pre, capture
+
+
+def check_lift_readonly(node, executor, record):
+    from std_srvs.srv import Trigger
+    client = node.create_client(Trigger, "/storage_recovery_lift_position")
+    try:
+        if not client.wait_for_service(timeout_sec=2.0):
+            raise RuntimeError("Missing read-only lift service")
+        future = client.call_async(Trigger.Request())
+        executor.spin_until_future_complete(future, timeout_sec=2.0)
+        if not future.done() or future.cancelled():
+            raise RuntimeError("Lift read timeout")
+        response = future.result()
+        if not response.success:
+            raise RuntimeError(f"Lift not ready: {response.message}")
+        height = float(response.message)
+        if (not np.isfinite([height, record["height"]]).all()
+                or abs(height - record["height"]) > CONTAINER_HEIGHT_TOLERANCE_MM
+                or abs(height - EXPECTED_CONTAINER_HEIGHT_MM) > CONTAINER_HEIGHT_TOLERANCE_MM):
+            raise RuntimeError("Lift height changed")
+        return height
+    finally:
+        node.destroy_client(client)
+
+
+def confirm_job(link, record):
+    if (link.latest_index != record["index"] or link.index_sub.get_publisher_count() != 1
+            or read_resume() != record):
+        raise RuntimeError("Manager index or checkpoint mismatch")
+
+
+def authorize_resume(record, link, executor, books):
+    import secrets
+    index = record["index"]
+    if link is None or index >= len(books):
+        raise RuntimeError("Missing storage manager or invalid index")
+    token = f"RESUME {index} {secrets.token_hex(3)}"
+    print(f"[RESUME WAIT] index={index} 停止原因を除去し設備の停止解除を確認。"
+          "ハンド開・空、引っ掛かりなし、AMR・コンテナ位置不変、リフト停止、"
+          "退避経路と作業域の安全を確認して再開する場合のみ入力: " + token, flush=True)
+    with open("/dev/tty", "r", encoding="utf-8") as tty:
+        if tty.readline().strip() != token:
+            raise RuntimeError("Resume not approved")
+    for _ in range(10):
+        executor.spin_once(timeout_sec=0.1)
+    confirm_job(link, record)
+    verify_container_idle()
+    validate_segment(record, arm.get_tcp_pose(is_radian=True))
+
+
+def return_from_interrupted_insert(node, monitor, record, link, executor):
+    def check():
+        check_lift_readonly(node, executor, record)
+        confirm_job(link, record)
+        verify_container_idle(monitor)
+        if arm.arm.mode != 0:
+            raise RuntimeError("Position mode required")
+        return checked_pose(arm.get_tcp_pose(is_radian=True))
+
+    def linear(target, label):
+        verify_container_idle(monitor)
+        ret = safe_motion(lambda: arm._moveL(target.tolist(), velocity=10.0,
+                          acceleration=20.0, asynchronous=False), monitor, label)
+        if _ret_code(ret) != 0:
+            raise RuntimeError(f"Recovery MoveL failed: {label} ret={ret}")
+        require_pose(check(), target)
+
+    monitor.confirm_retry_idle()
+    cur = check()
+    pre, capture = validate_segment(record, cur)
+    print("[INSERT RESUME] reverse to measured pre-insert TCP", flush=True)
+    if np.linalg.norm(cur[:3]-pre[:3]) > 0.1:
+        linear(pre, "resume_reverse_insertion")
+    else:
+        require_pose(cur, pre)
+    high = pre.copy()
+    high[2] += CONTAINER_RETRY_UP_MM
+    linear(high, "resume_clear_container")
+    # The gripper process may initialize hardware. Start only above the container.
+    global _hand_worker
+    _hand_worker = DynamixelWorkerClient()
+    require_pose(check(), high)
+    closed = safe_hand_grasp(_hand_worker)
+    if (not isinstance(closed, dict) or "position" not in closed
+            or not EMPTY_GRASP_POSITION_MIN <= int(closed["position"]) <= EMPTY_GRASP_POSITION_MAX):
+        raise RuntimeError("Empty gripper not confirmed after recovery lift")
+    require_pose(check(), high)
+    linear(capture, "resume_capture_tcp")
+    move_to_container_capture_p7(node, monitor)
+    require_pose(check(), capture)
+    verify_container_p7(monitor)
+    print("[INSERT RESUME] verified P7; recapture same index", flush=True)
+
+
+# TCP payload in kg and mm, from the book-in-hand Studio measurement.
+SPACER_INSERT_TCP_LOAD = (3.0, (-250.0, 15.35, 37.12))
+BOOK_TCP_LOAD = (2.942, (-126.42, 15.35, 37.12))
+
+
+class BookPayload:
+    def __init__(self, robot, publish):
+        self.robot = robot
+        self.publish = publish
+        self.previous = None
+
+    def read(self):
+        raw = self.robot.arm.tcp_load
+        mass, xyz = raw
+        values = (float(mass), *map(float, xyz))
+        if len(values) != 4 or not all(map(math.isfinite, values)) or values[0] <= 0:
+            raise RuntimeError(f"Invalid TCP payload report: {raw!r}. Check rich reports and empty-hand setup.")
+        return values[0], values[1:]
+
+    def require_idle(self):
+        state = self.robot.get_state()
+        err, warn = self.robot.get_err_warn()
+        if state != 2 or err != 0 or warn != 0:
+            raise RuntimeError(f"TCP payload change blocked: {state=}, {err=}, {warn=}")
+
+    def apply(self, target, label):
+        self.require_idle()
+        mass, xyz = target
+        print(f"[TCP LOAD] {label} kg={mass} xyz_mm={xyz}", flush=True)
+        code = self.robot.arm.set_tcp_load(mass, list(xyz))
+        if code != 0:
+            raise RuntimeError(f"set_tcp_load failed: {label}, code={code!r}")
+        deadline = time.monotonic() + 2.0
+        while True:
+            actual = self.read()
+            if (abs(actual[0] - mass) <= 0.001 and
+                    all(abs(a-b) <= 0.05 for a, b in zip(actual[1], xyz))):
+                self.require_idle()
+                print(f"[TCP LOAD] {label} verified: {actual}", flush=True)
+                return
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f"TCP payload not confirmed: expected={target}, actual={actual}")
+            time.sleep(0.025)
+
+    def grasped(self):
+        self.require_idle()
+        self.previous = self.read()
+        print(f"[TCP LOAD] before grasp switch: {self.previous}", flush=True)
+        self.apply(BOOK_TCP_LOAD, "BOOK_HELD")
+
+    def during_open(self, operation, **kwargs):
+        # One simultaneous SP_ROT opening and Y/Roll motion. No writes on fault.
+        if kwargs["xarm7"] is not self.robot:
+            raise RuntimeError("Unexpected xArm for spacer opening")
+        angle = float(kwargs["spacer_command_angle_deg"])
+        if not math.isfinite(angle) or angle < 0:
+            raise RuntimeError("Invalid SP_ROT angle")
+        if angle == 0:
+            return operation(**kwargs)
+        if self.previous is None:
+            raise RuntimeError("Book payload has not been initialized")
+        try:
+            self.apply(SPACER_INSERT_TCP_LOAD, "SP_ROT_OPEN")
+            result = operation(**kwargs)
+            # Hold the same load through reverse rotation, first insertion
+            # and final XZ push. Only confirmed release restores the saved load.
+            self.require_idle()
+            mass, xyz = SPACER_INSERT_TCP_LOAD
+            actual = self.read()
+            if (abs(actual[0] - mass) > 0.001 or
+                    any(abs(a-b) > 0.05 for a, b in zip(actual[1], xyz))):
+                raise RuntimeError(f"Pre-insertion payload mismatch: {actual}")
+            print(f"[TCP LOAD] SP_INSERT_HOLD verified: {actual}", flush=True)
+            return result
+        except BaseException:
+            print("[TCP LOAD] SP_ROT interrupted. Verify actual load and TCP payload before resuming.", flush=True)
+            raise
+
+    def stage(self, name):
+        # storage_cycle_image_merge emits this after confirmed opening, before retreat.
+        if name == "STORAGE_INSERT_DONE" and self.previous is not None:
+            self.apply(self.previous, "BOOK_RELEASED")
+            self.previous = None
+        self.publish(name)
+
+
 def run_sequence(
         config,
         books_master,
@@ -1594,60 +2042,68 @@ def run_sequence(
         monitor,
         hand_worker,
         manager_link=None,
+        resume=None,
 ):
     def publish_stage(stage):
         if manager_link is not None:
             manager_link.stage(book_index, stage)
 
     # --------------------------------------------------------
-    # この時点でxArmは必ず初期姿勢
-    # --------------------------------------------------------
-    assert_xarm_normal(
-        node,
-        "sequence start at init pose",
-    )
+    if resume is None:
+        # この時点でxArmは必ず初期姿勢
+        # --------------------------------------------------------
+        assert_xarm_normal(
+            node,
+            "sequence start at init pose",
+        )
 
-    # 今回の入庫開始指令だけを受け付ける。
-    navigation_goal_received = False
+        # 今回の入庫開始指令だけを受け付ける。
+        navigation_goal_received = False
 
-    def navigation_goal_callback(msg):
-        nonlocal navigation_goal_received
-        if msg.data:
-            navigation_goal_received = True
+        def navigation_goal_callback(msg):
+            nonlocal navigation_goal_received
+            if msg.data:
+                navigation_goal_received = True
 
-    navigation_goal_sub = node.create_subscription(
-        Bool,
-        "/navigation_goal_final",
-        navigation_goal_callback,
-        10,
-    )
+        navigation_goal_sub = node.create_subscription(
+            Bool,
+            "/navigation_goal_final",
+            navigation_goal_callback,
+            10,
+        )
 
-    node.get_logger().info(
-        "Waiting for /navigation_goal_final ..."
-    )
+        node.get_logger().info(
+            "Waiting for /navigation_goal_final ..."
+        )
 
-    try:
-        if manager_link is not None:
-            # Index was received before this subscriber was created.
-            # The manager waits for READY and a matched start subscriber.
-            manager_link.ready(True)
-        while rclpy.ok() and not navigation_goal_received:
-            if _lift_estop_sent:
-                raise RuntimeError("Emergency stop detected")
-            executor.spin_once(timeout_sec=0.1)
+        try:
+            if manager_link is not None:
+                # Index was received before this subscriber was created.
+                # The manager waits for READY and a matched start subscriber.
+                manager_link.ready(True)
+            while rclpy.ok() and not navigation_goal_received:
+                if _lift_estop_sent:
+                    raise RuntimeError("Emergency stop detected")
+                executor.spin_once(timeout_sec=0.1)
 
-        if not rclpy.ok() or _lift_estop_sent:
-            raise RuntimeError("Storage sequence cancelled")
-    finally:
-        if manager_link is not None:
-            manager_link.ready(False)
-        node.destroy_subscription(navigation_goal_sub)
+            if not rclpy.ok() or _lift_estop_sent:
+                raise RuntimeError("Storage sequence cancelled")
+        finally:
+            if manager_link is not None:
+                manager_link.ready(False)
+            node.destroy_subscription(navigation_goal_sub)
 
-    assert_xarm_normal(node, "after navigation_goal_final")
-    publish_stage("BOOK_START")
-    node.get_logger().info(
-        "[START] navigation_goal_final received"
-    )
+        assert_xarm_normal(node, "after navigation_goal_final")
+        publish_stage("BOOK_START")
+        node.get_logger().info(
+            "[START] navigation_goal_final received"
+        )
+
+    else:
+        verify_container_p7(monitor)
+        if manager_link.latest_index != book_index or resume["index"] != book_index:
+            raise RuntimeError("Index changed before resume")
+        print(f"[RESUME] P7 -> CONTAINER_RECOGNITION index={book_index}")
 
     # コンテナ取り出し方向は固定。実機の方向に合わせる。
     side = CONTAINER_PICK_SIDE
@@ -1781,28 +2237,14 @@ def run_sequence(
             f"config={lift_target_mm:.1f} mm"
         )
 
-    container_lift_id = tp.publish_tracked_target_mm(lift_target_mm)
-    if container_lift_id is None:
-        raise RuntimeError("Missing container lift request ID")
+    if resume is None:
+        container_lift_id = tp.publish_tracked_target_mm(lift_target_mm)
+        if container_lift_id is None:
+            raise RuntimeError("Missing container lift request ID")
+        executor.spin_once(timeout_sec=0.1)
+    else:
+        verify_container_p7(monitor)
 
-    # publishをDDSへ流す。
-    # ここでは1100 mm到達を待たない。
-    # tp is already registered with executor.
-    executor.spin_once(timeout_sec=0.1)
-
-    node.get_logger().info(
-        "[LIFT] movement started -> "
-        "start arm YAML while lift is moving"
-    )
-
-    # --------------------------------------------------------
-    # 上下機構を動かしている間に
-    # init -> container capture YAMLを再生
-    #
-    # /navigation_goal_final 受信後に実行する。
-    # YAMLはこちらから明示的に1回だけ再生。
-    # type省略=MoveJ / movel / movel_relative に対応。
-    # --------------------------------------------------------
     def recognition_failed_return(exc):
         node.get_logger().error(
             f"[RECOGNITION FAILED] {exc} -> init/home return"
@@ -1869,15 +2311,18 @@ def run_sequence(
     try:
         with container_camera_warmup() as warm_camera:
             try:
-                play_motion_yaml_safely(
-                    node,
-                    monitor,
-                    INIT_TO_CONTAINER_CAPTURE_YAML,
-                )
-                assert_xarm_normal(node, "after init_to_container_capture")
+                if resume is None:
+                    play_motion_yaml_safely(
+                        node,
+                        monitor,
+                        INIT_TO_CONTAINER_CAPTURE_YAML,
+                    )
+                    assert_xarm_normal(node, "after init_to_container_capture")
 
-                # YAML最終点がp7でも、ここで指定p7へ確実に合わせる
-                move_to_container_capture_p7(node, monitor)
+                    # YAML最終点がp7でも、ここで指定p7へ確実に合わせる
+                    move_to_container_capture_p7(node, monitor)
+                else:
+                    verify_container_p7(monitor)
                 def check_approach():
                     if _lift_stop_requested.is_set() or _lift_estop_sent or not rclpy.ok():
                         raise RuntimeError("Container approach interrupted")
@@ -1885,7 +2330,10 @@ def run_sequence(
                     err, _ = arm.get_err_warn()
                     if state in (4, 5) or err != 0:
                         raise RuntimeError("Arm fault during container approach")
-                height = float(tp.wait_until_reached(executor, container_lift_id, check_safety=check_approach))
+                if resume is None:
+                    height = float(tp.wait_until_reached(executor, container_lift_id, check_safety=check_approach))
+                else:
+                    height = check_lift_readonly(node, executor, resume)
                 check_approach()
                 code, angles = arm.arm.get_servo_angle(is_radian=False)
                 q = np.asarray(angles, dtype=float)
@@ -1918,6 +2366,12 @@ def run_sequence(
             # コンテナ内の右端書籍を認識。書籍IDは把持後のISBNで決定。
             node.get_logger().info("[CONTAINER PICK] selection=rightmost; OCR disabled")
 
+            if resume is not None:
+                if (manager_link.latest_index != book_index or
+                        manager_link.index_sub.get_publisher_count() != 1):
+                    raise RuntimeError("Manager index changed at P7")
+                verify_container_p7(monitor)
+                end_insert()
             publish_stage("CONTAINER_RECOGNITION")
             raw_roll, p_xmax, book_width, shot_dir = recognize_container_book(node, warm_camera)
     except ContainerRecognitionError as exc:
@@ -1944,8 +2398,10 @@ def run_sequence(
         f"Z={p_robot_mm[2]:.2f} mm"
     )
 
+    initial_container_target = p_robot_mm.copy()
+    retry_x_tolerance = min(10.0, float(book_width) / 2.0)
     publish_stage("CONTAINER_PICK_STARTED")
-    hand_worker, reaching_pose, action = tracked_container_reaching(
+    hand_worker, reaching_pose, action, last_book = container_reaching(
         node, monitor, hand_worker, p_robot_mm, adjusted_roll, side,
         book_width, Path(shot_dir) / "container_from_retrieval",
         "storage_book_positioning",
@@ -1995,7 +2451,7 @@ def run_sequence(
     # --------------------------------------------------------
     node.get_logger().info("[ENTER] start insertion")
 
-    storage_retry_count = 0
+    storage_retry_count = 0 if resume is None else resume["retries"] + 1
 
     while True:
 
@@ -2013,10 +2469,16 @@ def run_sequence(
         if not np.all(np.isfinite(pre_insert_pose)):
             raise RuntimeError("Invalid pre-insertion pose")
 
+        print(f"[CONTAINER INSERT] speed={CONTAINER_INSERT_VELOCITY_MM_S} mm/s "
+              f"acc={CONTAINER_INSERT_ACCELERATION_MM_S2} mm/s^2", flush=True)
+        mark_insert(book_index, storage_retry_count, pre_insert_pose, capture_pose, last_book, height)
         insert_result = (
             arm.moveL_to_storage_insert_z_with_current_monitor(
-                velocity=20.0,
-                acceleration=20.0,
+                last_book=last_book,
+                retry_cancelled=lambda: (_lift_stop_requested.is_set() or _lift_estop_sent
+                                         or not rclpy.ok() or monitor.is_abnormal()),
+                velocity=CONTAINER_INSERT_VELOCITY_MM_S,
+                acceleration=CONTAINER_INSERT_ACCELERATION_MM_S2,
                 j1_threshold=2.8,
                 j2_threshold=8.0,
                 j2_drop_threshold=2.0,
@@ -2029,6 +2491,7 @@ def run_sequence(
             )
         )
 
+        end_insert()  # 把持前に必ず失効
         if not isinstance(insert_result, dict):
             raise RuntimeError(
                 f"insert_result is not dict: {insert_result}"
@@ -2045,6 +2508,8 @@ def run_sequence(
             print(f"[GRASP CHECK] position={grasp_position}")
             if not (EMPTY_GRASP_POSITION_MIN <= grasp_position <= EMPTY_GRASP_POSITION_MAX):
                 print(f"[GRASP SUCCESS] position={grasp_position}")
+                payload = BookPayload(arm, publish_stage)
+                payload.grasped()
                 break
 
             failure_reason = "empty_grasp"
@@ -2099,29 +2564,21 @@ def run_sequence(
                     np.cos(actual[3:] - expected[3:]))))) > 1.0):
             raise RuntimeError("Container retry retreat target not reached")
 
+        if failure_reason == "current_threshold":
+            monitor.confirm_retry_idle()
+
         is_last_attempt = storage_retry_count >= MAX_STORAGE_INSERT_RETRIES
         print(
             f"[STORAGE RETRY] reason={failure_reason}, attempt={storage_retry_count + 1}/{MAX_STORAGE_INSERT_RETRIES + 1}")
         if _lift_estop_sent or not rclpy.ok():
             raise RuntimeError("Container retry recovery cancelled")
 
-        # 通常リトライはZ+150 mm、Y+80 mmを同時に直線移動。
-        # 打ち切り時は従来どおり上方退避のみ行い、p7経由で復帰する。
-        raise_for_container_retry(
-            node, monitor, capture_pose,
-            f"storage_{failure_reason}_retry_up_{storage_retry_count + 1}",
-            move_y=not is_last_attempt,
-        )
-        # 退避完了確認後にハンドを閉じる。
-        safe_hand_grasp(hand_worker)
-
         if is_last_attempt:
-            # 打ち切り時だけ元の撮影姿勢p7を経由して既存のホーム復帰。
-            return_to_capture_tcp_pose(
-                node, monitor, capture_pose,
-                "storage_retry_limit_return_capture",
-            )
-            move_to_container_capture_p7(node, monitor)
+            # No more captures. Preserve the original capped retreat and P7 return.
+            raise_for_container_retry(node, monitor, capture_pose,
+                                      f"storage_{failure_reason}_final_up", move_y=False)
+            safe_hand_grasp(hand_worker)
+            retry_home_p7(node, monitor, capture_pose)
             # 既存のp7確認付き初期姿勢復帰を再利用する。
             result = recognition_failed_return(
                 RuntimeError(f"{failure_reason}: retry limit exceeded")
@@ -2136,56 +2593,38 @@ def run_sequence(
             return result
 
         storage_retry_count += 1
-
-        # カメラ振動待ち
+        photo_target = lift_for_retry_photo(node, monitor, pre_insert_pose)
+        closed = safe_hand_grasp(hand_worker)
+        if (not isinstance(closed, dict) or "position" not in closed or
+                not EMPTY_GRASP_POSITION_MIN <= int(closed["position"]) <= EMPTY_GRASP_POSITION_MAX):
+            raise RuntimeError("Retry capture blocked: empty gripper not confirmed")
         time.sleep(0.5)
-        if _lift_estop_sent or not rclpy.ok():
-            raise RuntimeError("Container retry recognition cancelled")
-        assert_xarm_normal(node, "before retry recognition from raised pose")
-
-        # ====================================================
-        # ハンドCLOSE状態で再認識
-        # ====================================================
-        node.get_logger().info(
-            f"[STORAGE RETRY] "
-            f"recognition retry={storage_retry_count}"
-        )
-
+        photo_tcp = retry_photo_tcp(monitor, photo_target)
+        photo_arm = FrozenTcpArm(arm, photo_tcp)
+        node.get_logger().info(f"[STORAGE RETRY] recognition retry={storage_retry_count} "
+                               f"TCP={photo_tcp.tolist()}")
         publish_stage("CONTAINER_RECOGNITION")
         try:
-            raw_roll, p_xmax, book_width, shot_dir = (
-                recognize_container_book(node)
-            )
+            raw_roll, p_xmax, book_width, shot_dir = recognize_container_book(node)
+            retry_photo_tcp(monitor, photo_tcp)
+            retry_fixed = retry_last_book(Path(shot_dir) / "container_from_retrieval", last_book)
+            if not np.isfinite(np.r_[raw_roll, p_xmax, book_width]).all() or book_width <= 0 or p_xmax[2] <= 0:
+                raise ContainerRecognitionError("Invalid retry recognition")
+            adjusted_roll = adjust_roll_like_retrieval(raw_roll)
+            p_max_mm = 1000.0 * p_xmax
+            print_camera_debug_info(photo_arm, p_max_mm)
+            observed = np.asarray(cam_mm_to_robot_mm(photo_arm, p_max_mm), dtype=float).reshape(3)
+            # A cropped view may call an adjacent spine the rightmost one.
+            if (not np.isfinite(observed).all() or
+                    abs(observed[0]-initial_container_target[0]) > retry_x_tolerance or
+                    np.linalg.norm(observed[1:]-initial_container_target[1:]) > 20.0):
+                raise ContainerRecognitionError(f"Retry target changed: {observed} vs {initial_container_target}")
+            p_robot_mm = observed
         except ContainerRecognitionError as exc:
-            # 再認識位置はp7ではない。既存のホーム復帰の前提を満たす。
-            if _lift_estop_sent or not rclpy.ok():
-                raise RuntimeError("Recognition recovery cancelled") from exc
-            assert_xarm_normal(node, "before retry recognition failure return")
-            return_to_capture_tcp_pose(
-                node, monitor, capture_pose,
-                "storage_retry_recognition_failed_return_capture",
-            )
-            move_to_container_capture_p7(node, monitor)
+            retry_photo_tcp(monitor, photo_tcp)
+            retry_home_p7(node, monitor, capture_pose)
             return recognition_failed_return(exc)
-
-        adjusted_roll = adjust_roll_like_retrieval(
-            raw_roll
-        )
-
-        p_max_mm = 1000.0 * p_xmax
-
-        print_camera_debug_info(
-            arm,
-            p_max_mm,
-        )
-
-        p_robot_mm = np.asarray(
-            cam_mm_to_robot_mm(
-                arm,
-                p_max_mm,
-            ),
-            dtype=np.float64,
-        ).reshape(3)
+        retry_photo_tcp(monitor, photo_tcp)
 
         print(
             "[RETRY ROBOT TARGET] "
@@ -2195,10 +2634,10 @@ def run_sequence(
         )
 
         publish_stage("CONTAINER_PICK_STARTED")
-        hand_worker, reaching_pose, retry_action = tracked_container_reaching(
+        hand_worker, reaching_pose, retry_action, last_book = container_reaching(
             node, monitor, hand_worker, p_robot_mm, adjusted_roll, side,
             book_width, Path(shot_dir) / "container_from_retrieval",
-            f"storage_retry_positioning_{storage_retry_count}",
+            f"storage_retry_positioning_{storage_retry_count}", retry_fixed=retry_fixed,
         )
         first_reaching_robot_x_mm = float(reaching_pose[0])
         first_recognition_robot_y_mm = float(p_robot_mm[1])
@@ -2264,14 +2703,32 @@ def run_sequence(
         "after container insertion",
     )
 
-    # 斜め引き抜き（X=-32 mm, Z=+120 mm）
+    # 斜め引き抜き。移動量は xarm7.py 側の計算を使用する。
+    print(f"[CONTAINER RETRACT] speed={CONTAINER_RETRACT_VELOCITY_MM_S} mm/s "
+          f"acc={CONTAINER_RETRACT_ACCELERATION_MM_S2} mm/s^2", flush=True)
     safe_motion(
-        lambda: arm.moveL_to_storage_retract_z(),
+        lambda: arm.moveL_to_storage_retract_z(
+            velocity=CONTAINER_RETRACT_VELOCITY_MM_S,
+            acceleration=CONTAINER_RETRACT_ACCELERATION_MM_S2,
+            asynchronous=False,
+        ),
         monitor,
         "storage_retract_z",
     )
 
     assert_xarm_normal(node, "after storage retract")
+    verify_container_idle(monitor)
+
+    # 書籍を把持したまま、保存済み撮影TCPを経由してP7へ復帰する。
+    node.get_logger().info("[P7 RETURN] returning with held book")
+    return_to_capture_tcp_pose(
+        node, monitor, capture_pose, "storage_retract_return_capture",
+    )
+    retry_photo_tcp(monitor, capture_pose)
+    move_to_container_capture_p7(node, monitor)
+    verify_container_p7(monitor)
+    node.get_logger().info("[P7 RETURN] verified; proceed to barcode")
+
     publish_stage("CONTAINER_PICK_DONE")
     publish_stage("BARCODE_RECOGNITION_STARTED")
     _start_barcode_ocr_warmup()
@@ -2622,7 +3079,8 @@ def run_sequence(
             camera_session=shelf_camera,
             sweep_center_pose=sweep_center_pose,
             sweep_mm=sweep_mm,
-            on_stage_update=publish_stage if manager_link is not None else None,
+            on_stage_update=payload.stage,
+            during_spacer_open=payload.during_open,
             on_capture_return=lambda check_safety: return_to_init_and_lift_home(
                 config, node, executor, tp, monitor,
                 return_side=destination_side,
@@ -2659,10 +3117,14 @@ def main():
     global lift_estop_pub
     global _hand_worker
 
+    global _job_hash
     config = load_config(CONFIG_PATH)
     print(f"[CONFIG] loaded: {config['_config_path']}")
 
     books_master = load_books_master(config)
+    import hashlib
+    _job_hash = hashlib.sha256(json.dumps([config, books_master], sort_keys=True, default=str).encode()).hexdigest()
+    resume = read_resume()
 
     if not INIT_TO_CONTAINER_CAPTURE_YAML.exists():
         raise FileNotFoundError(
@@ -2711,8 +3173,9 @@ def main():
         for _ in range(5):
             rclpy.spin_once(node, timeout_sec=0.1)
 
-        # 前回のIAI E-STOPを解除
-        release_linear_lift_estop()
+        # 新規起動時のみ従来の初期化。再開時には停止解除を送らない。
+        if resume is None:
+            release_linear_lift_estop()
 
         for _ in range(5):
             rclpy.spin_once(node, timeout_sec=0.1)
@@ -2722,12 +3185,16 @@ def main():
         arm = XArm7(
             node=node,
             host=xarm_host,
+            initialize_controller=(resume is None),
         )
         globals()["arm"] = arm
 
         # Executor
         executor = SingleThreadedExecutor()
         executor.add_node(node)
+
+        if resume is not None:
+            authorize_resume(resume, manager_link, executor, books_master)
 
         # xArm monitor
         monitor = XArmMonitor(
@@ -2753,50 +3220,56 @@ def main():
 
         # Dynamixel worker
         try:
-            _hand_worker = DynamixelWorkerClient()
+            if resume is None:
+                _hand_worker = DynamixelWorkerClient()
+            else:
+                return_from_interrupted_insert(node, monitor, resume, manager_link, executor)
         except Exception as e:
             system_emergency_stop(
-                f"Dynamixel worker init error: {type(e).__name__}: {e}"
+                f"Storage setup/recovery error: {type(e).__name__}: {e}"
             )
             raise
 
         print("[DXL] worker initialized")
 
         # ----------------------------------------------------
-        # ★ 起動後、最初に必ず初期姿勢へ
-        #
-        # /navigation_goal_final を待つ前に初期姿勢へ移動しておく。
-        # その後、初期姿勢で待機する。
-        # ----------------------------------------------------
-        node.get_logger().info(
-            "[STARTUP] moving xArm to initial pose"
-        )
+        if resume is not None:
+            verify_container_p7(monitor)
+            book_index = resume["index"]
+        else:
+            # ★ 起動後、最初に必ず初期姿勢へ
+            #
+            # /navigation_goal_final を待つ前に初期姿勢へ移動しておく。
+            # その後、初期姿勢で待機する。
+            # ----------------------------------------------------
+            node.get_logger().info(
+                "[STARTUP] moving xArm to initial pose"
+            )
 
-        safe_motion(
-            lambda: arm.moveJ_to_init_Q_DEG(),
-            monitor,
-            "startup_init_pose",
-        )
+            safe_motion(
+                lambda: arm.moveJ_to_init_Q_DEG(),
+                monitor,
+                "startup_init_pose",
+            )
 
-        assert_xarm_normal(
-            node,
-            "after startup init pose",
-        )
+            assert_xarm_normal(
+                node,
+                "after startup init pose",
+            )
 
-        node.get_logger().info(
-            "[STARTUP] initial pose reached"
-        )
+            node.get_logger().info(
+                "[STARTUP] initial pose reached"
+            )
 
-        # ----------------------------------------------------
-        # 出庫と同じくJSONは上から順番。
-        #
-        # このstage1では「コンテナから1冊掴んでp7へ戻る」
-        # ところまでなので、まず先頭1冊を処理して終了する。
-        # 棚への入庫完了まで実装した段階で、
-        # book_indexを0,1,2,...と進めればそのまま全冊ループ化できる。
-        # ----------------------------------------------------
-        # Managed runs always start at index 0; no automatic resume.
-        book_index = 0 if managed_mode else int(START_BOOK_INDEX)
+            # ----------------------------------------------------
+            # 出庫と同じくJSONは上から順番。
+            #
+            # このstage1では「コンテナから1冊掴んでp7へ戻る」
+            # ところまでなので、まず先頭1冊を処理して終了する。
+            # 棚への入庫完了まで実装した段階で、
+            # book_indexを0,1,2,...と進めればそのまま全冊ループ化できる。
+            # ----------------------------------------------------
+            book_index = 0 if managed_mode else int(START_BOOK_INDEX)
 
         if (
                 book_index < 0
@@ -2842,7 +3315,9 @@ def main():
                 monitor=monitor,
                 hand_worker=_hand_worker,
                 manager_link=manager_link,
+                resume=resume,
             )
+            resume = None
 
             print("\n[RESULT]")
             print(

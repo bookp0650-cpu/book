@@ -194,6 +194,7 @@ SECOND_POSE_DX = 177.5
 #SECOND_POSE_DX = 227.5
 INSERT_DX = 87.0
 INSERT_DZ = 87.0
+LAST_BOOK_EXTRA_Z_MM = 8.0  # 左端の最後の1冊のみ。挿入角度は維持
 RETRIEVAL_DX = SECOND_POSE_DX + INSERT_DX
 PASS_POLL_DY = 500.0
 PASS_POLL_DX = -60.0
@@ -1693,22 +1694,29 @@ class XArm7:
         velocity: float = TCP_VEL_1,
         acceleration: float = TCP_ACC_2,
         asynchronous: bool = False,
+        *,
+        last_book: bool = False,
     ):
-        insert_dx = INSERT_DZ * (4.0 / 15.0)
+        if type(last_book) is not bool:
+            raise TypeError("last_book must be bool")
+        insert_dz = INSERT_DZ + (LAST_BOOK_EXTRA_Z_MM if last_book else 0.0)
+        if not math.isfinite(insert_dz) or insert_dz <= 0:
+            raise ValueError("Invalid insertion depth")
+        insert_dx = insert_dz * (4.0 / 15.0)
 
         next_pose_relative = [
             +insert_dx,
             0.0,
-            -INSERT_DZ,
+            -insert_dz,
             0.0,
             0.0,
             0.0,
         ]
 
         print(
-            f"[STORAGE INSERT XZ] "
+            f"[STORAGE INSERT XZ] last_book={last_book} "
             f"dX={insert_dx:+.2f} mm, "
-            f"dZ={-INSERT_DZ:+.2f} mm"
+            f"dZ={-insert_dz:+.2f} mm"
         )
 
         return self.moveL_relative(
@@ -1774,6 +1782,9 @@ class XArm7:
             roll_deg=None,
             j2_drop_threshold: float = 1.0,
             j4_drop_threshold: float = 0.8,
+        *,
+        last_book: bool = False,
+        retry_cancelled=None,
     ):
         """
         入庫用 -Z 挿入 + J1/J2上限・J2/J4低下監視
@@ -1988,7 +1999,17 @@ class XArm7:
         # ==================================================
         # STOP解除
         # ==================================================
+        def require_retry_clear():
+            if (not arm.connected or (retry_cancelled is not None and retry_cancelled())):
+                raise RuntimeError("Retry cancelled or disconnected")
+            err, warn = self.get_err_warn()
+            if err or warn:
+                raise RuntimeError(f"Retry prohibited: err={err}, warn={warn}")
+
         def restart_position_control():
+            require_retry_clear()
+            if self.get_state() != 4:
+                raise RuntimeError("Expected commanded stop was not confirmed")
             check_result(
                 "motion_enable",
                 arm.motion_enable(
@@ -1996,11 +2017,13 @@ class XArm7:
                 ),
             )
 
+            require_retry_clear()
             check_result(
                 "set_mode",
                 arm.set_mode(0),
             )
 
+            require_retry_clear()
             check_result(
                 "set_state",
                 arm.set_state(0),
@@ -2072,6 +2095,9 @@ class XArm7:
                 f"Z={retry_target_pose[2]:.2f}"
             )
 
+            require_retry_clear()
+            if self.get_state() != 2:
+                raise RuntimeError("Retry requires idle arm")
             result = self._moveL(
                 retry_target_pose,
                 velocity=retry_move_speed,
@@ -2104,7 +2130,7 @@ class XArm7:
             # ==================================================
             # ログ保存の有無によらず、挿入前の基準電流を必ず取得
             baseline = get_joint_currents()
-            baseline[1] = 5.3
+            print(f"[STORAGE INSERT] J2 baseline={baseline[1]:+.3f} A", flush=True)
             if arm.error_code != 0 or arm.state in (3, 4, 5):
                 raise RuntimeError("xArmが停止状態または異常状態です")
             record_current("baseline", baseline)
@@ -2112,6 +2138,7 @@ class XArm7:
             record_current("insert_command")
             result = (
                 self.moveL_to_storage_insert_z(
+                    last_book=last_book,
                     velocity=velocity,
                     acceleration=acceleration,
                     asynchronous=True,
@@ -2247,6 +2274,9 @@ class XArm7:
                     # 本体側の停止・異常を検知した場合は自動復帰しない
                     if arm.error_code != 0 or arm.state in (3, 4, 5):
                         raise RuntimeError("Controller stopped before software current stop")
+                    require_retry_clear()
+                    if self.get_state() not in (1, 2):
+                        raise RuntimeError("Unexpected state before software stop")
                     result_reason = "current_threshold"
                     stop_motion()
 
@@ -2791,6 +2821,91 @@ class XArm7:
         )
 
         print("[return pose ret] =", ret)
+        return ret
+
+
+    # ==========================================================
+    # コンテナ最後の1冊専用 固定リーチング
+    # ==========================================================
+    def move_to_storage_last_book_container(
+        self,
+        sleep_s: float = 0.02,
+        velocity: float = 200.0,
+        acceleration: float = 150.0,
+        pos_tol_mm: float = 1.0,
+    ):
+        """
+        コンテナ左端に残った最後の1冊に対して、
+        教示済みの固定TCP姿勢までリーチングする。
+        """
+
+        from scipy.spatial.transform import Rotation
+
+        # ======================================================
+        # 固定目標姿勢
+        # ======================================================
+        target_pose = [
+            -244.5,
+            399.4,
+            -495.5,
+            np.deg2rad(-136.4),
+            np.deg2rad(-89.1),
+            np.deg2rad(49.2),
+        ]
+
+        print("\n========== LAST BOOK REACHING ==========")
+        print(f"[target pose] {target_pose}")
+
+        # ======================================================
+        # 絶対座標MoveL
+        # ======================================================
+        ret = self._moveL(
+            target_pose,
+            velocity=velocity,
+            acceleration=acceleration,
+            asynchronous=False,
+        )
+
+        if ret != 0:
+            raise RuntimeError(
+                f"Last book reaching failed: {ret}"
+            )
+
+        time.sleep(sleep_s)
+
+        # ======================================================
+        # 到達位置確認
+        # ======================================================
+        after = np.asarray(
+            self.get_tcp_pose(is_radian=True),
+            dtype=np.float64,
+        ).reshape(6)
+
+        if not np.all(np.isfinite(after)):
+            raise RuntimeError("Invalid TCP pose")
+
+        err_xyz = np.array(target_pose[:3]) - after[:3]
+        err_norm = float(np.linalg.norm(err_xyz))
+
+        target_rot = Rotation.from_euler("xyz", target_pose[3:])
+        actual_rot = Rotation.from_euler("xyz", after[3:])
+
+        err_rot = np.degrees(
+            (target_rot.inv() * actual_rot).magnitude()
+        )
+
+        print(f"[after pose] {after.tolist()}")
+        print(f"[position error] {err_norm:.2f} mm")
+        print(f"[rotation error] {err_rot:.2f} deg")
+
+        if err_norm > pos_tol_mm or err_rot > 1.0:
+            raise RuntimeError(
+                "Last book reaching tolerance exceeded"
+            )
+
+        print("[OK] Last book reaching completed")
+        print("=========================================\n")
+
         return ret
 
 

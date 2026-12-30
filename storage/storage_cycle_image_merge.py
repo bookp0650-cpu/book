@@ -49,7 +49,6 @@ from storage.motion import (
 from storage.planner import (
     validate_storage_0911_depth_constants,
     build_storage_0911_depth_plan,
-    apply_tilted_reach_y_correction,
 )
 
 from xarm7.control.xarm_monitor import assert_xarm_normal
@@ -73,7 +72,6 @@ from storage.planner import (
     plan_triangular_forward_split,
     plan_storage_spacer,
     build_tilted_book_high_reach_target_robot,
-    apply_left_tilted_reach_correction,
     build_right_and_forward_move_delta,
     classify_boundary_tilts,
     resolve_ambiguous_storage_space,
@@ -136,7 +134,6 @@ from storage.config import (
     # アーム位置・姿勢補正
     LEFT_BOOK_REACH_Z_OFFSET_MM,
     UPRIGHT_XARM_D_ROLL_RAD,
-    LEFT_TILTED_REACH_RIGHT_OFFSET_MM,
     LEFT_TILTED_REACH_BACKOFF_MM,
     STORAGE_CAPTURE_Z_OFFSET_MM,
     BOOK_PUSH_HEIGHT_MM,
@@ -268,6 +265,607 @@ class Tee:
         return self.terminal.isatty()
 
 
+# 左側書籍のみ。手動ログ由来の暫定値。安全機能ではない。
+J7_CUTOFF_A = 1.6  # 押し込み打ち切り [A]
+J7_CONTINUOUS_SPEED_MM_S = 20.0  # 横移動のみ [mm/s]
+J7_CONTINUOUS_ACCELERATION_MM_S2 = 150.0  # 横移動のみ [mm/s²]
+J7_REPORT_TIMEOUT_S = 0.55
+
+
+import queue
+import socket
+import struct
+
+def _torque_exact(sock, n):
+    b = bytearray()
+    while len(b) < n:
+        part = sock.recv(n-len(b))
+        if not part:
+            raise ConnectionError("disconnected")
+        b.extend(part)
+    return bytes(b)
+
+def _torque_packet(s):
+    header = _torque_exact(s,4)
+    size, = struct.unpack('>I',header)
+    if not 383 <= size <= 8192:
+        raise ValueError(f'Unsupported rich _torque_packet size {size}')
+    return header+_torque_exact(s,size-4)
+
+def _torque_decode(p):
+    if p[146]!=7:
+        raise ValueError(f'Expected xArm7, axis count={p[146]}')
+    torque_mode = len(p)>=495 and not (p[494]&4)
+    q = struct.unpack_from('<7f',p,7)
+    xyz = struct.unpack_from('<3f',p,35)
+    current = struct.unpack_from('<7f',p,355)
+    tau = struct.unpack_from('<7f',p,59) if torque_mode else None
+    load = struct.unpack_from('<4f',p,115)
+    if not all(math.isfinite(x) for x in (*q,*xyz,*current,*load)) or (tau is not None and not all(map(math.isfinite,tau))):
+        raise ValueError('Nonfinite report')
+    return tau,current,tuple(map(math.degrees,q)),xyz,load,p[4]&15,p[4]>>4,p[89],p[90]
+
+class _TorqueReader:
+    """Read-only UFACTORY private TCP protocol. Only two fixed queries."""
+    def __init__(self, host):
+        self.host=host
+        self.sock=None
+        self.seq=0
+    def close(self):
+        if self.sock:
+            self.sock.close()
+            self.sock=None
+    def read(self, event):
+        if not self.sock:
+            self.sock=socket.create_connection((self.host,502),timeout=.5)
+        self.seq=self.seq%65535+1
+        query=bytes([234,101]) if event else bytes([55])
+        self.sock.sendall(struct.pack('>HHH',self.seq,2,len(query))+query)
+        seq,proto,n=struct.unpack('>HHH',_torque_exact(self.sock,6))
+        if (seq,proto,n)!=(self.seq,2,11 if event else 30):
+            raise ValueError(f'Invalid reply {(seq,proto,n)}')
+        body=_torque_exact(self.sock,n)
+        if body[0]!=query[0] or body[1]&8:
+            raise ValueError('Read rejected')
+        if event:
+            axis,t,a=struct.unpack('<Bff',body[2:])
+            if not 1<=axis<=7 or not all(map(math.isfinite,(t,a))):
+                raise ValueError('Invalid C31 info')
+            return axis,t,a
+        t=struct.unpack_from('<7f',body,2)
+        if not all(map(math.isfinite,t)):
+            raise ValueError('Invalid torque')
+        return t
+
+class _ShelfTorqueLog:
+    """One read-only stream per shelf trial. Motion code never waits for file/network I/O."""
+    def __init__(self, host, folder):
+        self.host = host
+        self.path = Path(folder) / "joint_torque_J1_J7.txt"
+        self.events = queue.SimpleQueue()
+        self.origin = None
+        self.phase = "PREPARE"
+        self.deadline = float("inf")
+        self.thread = threading.Thread(target=self._run, name="shelf-torque", daemon=True)
+        self.thread.start()
+
+    def mark(self, phase):
+        if self.deadline != float("inf"):
+            return
+        now = time.monotonic()
+        if self.origin is None:
+            self.origin = now
+        self.phase = phase
+        self.events.put((now, phase))
+
+    def finish(self, phase):
+        if self.deadline == float("inf"):
+            self.mark(phase)
+            self.deadline = time.monotonic() + (1.5 if "ERROR" in phase else 0.)
+
+    def _run(self):
+        try:
+            with self.path.open("x", encoding="utf-8", buffering=1) as stream:
+                print("[J1-J7 LOG]", self.path, flush=True)
+                self._record(stream)
+        except Exception as exc:
+            print(f"[J1-J7 LOG] unavailable: {exc!r}", flush=True)
+
+    def _record(self, f):
+        from datetime import datetime
+        jobs = queue.Queue()
+        cache = {}
+        fresh_tau = threading.Event()
+        lock = threading.Lock()
+        def line(*fields):
+            with lock:
+                f.write("\t".join(map(str,fields))+"\n")
+
+        line("# xArm7 | continuous theoretical torque [Nm]; actual torque only for C31 fault axis")
+        line("# timestamps: host receive time; age_ms = report time minus torque reply time (negative: reply later); NA = missing")
+        line("elapsed_s","local_time","phase",*[f"J{k}_theory_Nm" for k in range(1,8)],
+             *[f"J{k}_A" for k in range(1,8)],*[f"J{k}_deg" for k in range(1,8)],
+             "X_mm","Y_mm","Z_mm","state","mode","error","warn","load_kg","cx_mm","cy_mm","cz_mm",
+             "source","age_ms","dt_ms","monotonic_s","session")
+
+        def queries():
+            reader = _TorqueReader(self.host)
+            try:
+                while True:
+                    job = jobs.get()
+                    if job is None:
+                        return
+                    event = job[0]=="C31"
+                    try:
+                        value = reader.read(event)
+                        if event:
+                            axis,t,a = value
+                            line("# C31",*job[1:],f"J{axis}",f"theoretical_Nm={t:.4f}",
+                                 f"actual_Nm={a:.4f}",f"delta_Nm={a-t:+.4f}")
+                        else:
+                            received = time.monotonic()
+                            cache["sample"] = (received,value)
+                            fresh_tau.set()
+                            line("# GET55_Nm",f"{received-self.origin:.6f}",*["%.5f"%v for v in value])
+                    except (ValueError,OSError) as exc:
+                        reader.close()
+                        line("# READ_ERROR",*job,repr(exc))
+                        if not event:
+                            cache["retry"] = time.monotonic()+2
+                    finally:
+                        if not event:
+                            cache["busy"] = False
+            finally:
+                reader.close()
+
+        def drain():
+            while not self.events.empty():
+                at,label = self.events.get()
+                line("# EVENT",f"{at-self.origin:.6f}",label,f"monotonic={at:.6f}")
+
+        th = threading.Thread(target=queries, name="shelf-torque-read", daemon=True)
+        th.start()
+        count = valid = session = 0
+        next_poll = 0.
+        last = None
+        peak = None
+        fault_seen = None
+        was31 = False
+        try:
+            while time.monotonic() < self.deadline:
+                drain()
+                try:
+                    with socket.create_connection((self.host,30002),timeout=.6) as sock:
+                        session += 1
+                        cache.pop("sample", None)
+                        while time.monotonic() < self.deadline:
+                            p = _torque_packet(sock)
+                            now = time.monotonic()
+                            phase = self.phase
+                            stamp = datetime.now().astimezone().isoformat(timespec="milliseconds")
+                            drain()
+                            if now >= self.deadline:
+                                break
+                            if phase == "PREPARE":
+                                continue
+                            tau,current,q,xyz,load,state,mode,err,warn = _torque_decode(p)
+                            elapsed = f"{now-self.origin:.6f}"
+                            if err==31 and not was31:
+                                fault_seen = elapsed
+                                line("# C31_DETECTED",elapsed,stamp,phase)
+                                jobs.put(("C31",elapsed,stamp,phase))
+                            was31 = err==31
+                            source = "rich"
+                            age = ""
+                            if tau is None:
+                                source = "get55"
+                                if now >= max(next_poll,cache.get("retry",0)) and not cache.get("busy"):
+                                    cache["busy"] = True
+                                    fresh_tau.clear()
+                                    jobs.put(("get55",elapsed))
+                                    next_poll = now+.05
+                                    # Wait on this logger only, never in motion callbacks.
+                                    if last is None or now-last >= .1:
+                                        fresh_tau.wait(.04)
+                                when,values = cache.get("sample",(-1.,None))
+                                if -.05 <= now-when <= .15 and values is not None:
+                                    tau = values
+                                    age = f"{1000*(now-when):.2f}"
+                            if peak is None or abs(current[1])>abs(peak[0]):
+                                peak = (current[1],elapsed,phase,xyz[2])
+                            dt = "" if last is None else f"{1000*(now-last):.3f}"
+                            last = now
+                            if tau is not None:
+                                valid += 1
+                            fmt = lambda xs: [f"{v:.5f}" for v in xs]
+                            line(elapsed,stamp,phase,*(fmt(tau) if tau is not None else ["NA"]*7),
+                                 *fmt(current),*fmt(q),*fmt(xyz),state,mode,err,warn,*fmt(load),
+                                 source,age,dt,f"{now:.6f}",session)
+                            count += 1
+                except OSError as exc:
+                    if isinstance(exc, (PermissionError,FileNotFoundError)) or getattr(exc,"errno",None) in (28,122,5):
+                        raise
+                    line("# REPORT_GAP",time.monotonic(),repr(exc))
+                    time.sleep(.2)
+        finally:
+            drain()
+            jobs.put(None)
+            th.join()
+            drain()
+            if peak is not None:
+                line("# J2_PEAK",f"{peak[0]:+.4f} A",f"time_s={peak[1]}",peak[2],f"Z_mm={peak[3]:.3f}")
+            if fault_seen is not None:
+                line("# C31_FIRST_RECEIVED",f"time_s={fault_seen}")
+            line("# END",f"reports={count}",f"rows_with_torque={valid}")
+            print(f"[J1-J7 LOG] {valid}/{count} rows with torque: {self.path}",flush=True)
+
+
+def _j7_packet(sock):
+    # Same xArm7 rich report layout as xarm_current_logger.py. Receive only.
+    import struct
+    def exact(n):
+        data = bytearray()
+        while len(data) < n:
+            block = sock.recv(n-len(data))
+            if not block:
+                raise ConnectionError("J7 report disconnected")
+            data.extend(block)
+        return data
+    header = exact(4)
+    size = struct.unpack(">I", header)[0]
+    if not 417 <= size <= 8192:
+        raise RuntimeError(f"Unsupported rich report size {size}")
+    p = header + exact(size-4)
+    if p[146] != 7 or p[314] != 0 or (p[4] & 15) not in (0, 1, 2, 5) or p[89] or p[90]:
+        raise RuntimeError(f"J7 invalid robot status axis={p[146]} sim={p[314]} "
+                           f"state={p[4]&15} err={p[89]} warn={p[90]}")
+    currents = struct.unpack_from("<7f", p, 355)
+    if not all(map(math.isfinite, currents)) or not any(currents):
+        raise RuntimeError("No usable joint current report")
+    y = struct.unpack_from("<f",p,39)[0]
+    if not math.isfinite(y):
+        raise RuntimeError("Invalid reported Y")
+    return currents[-1], (p[4] & 15, y, p[4] >> 4)
+
+
+if not all(0 < v < math.inf for v in (J7_CUTOFF_A, J7_CONTINUOUS_SPEED_MM_S, J7_CONTINUOUS_ACCELERATION_MM_S2)):
+    raise RuntimeError("Invalid J7 settings")
+
+
+class _J7Watch:
+    """Latch even transient samples during MoveL and SP_ROT."""
+    def __init__(self, host, limit):
+        self.host, self.limit = host, limit
+        self.cv = threading.Condition()
+        self.stopping = threading.Event()
+        self.error = self.hit = self.value = None
+        self.last = 0.0
+        self.seq = 0
+        self.peak = 0.0
+        self.mode = 0
+        self.transition = None
+        self.feedback = None
+
+    def __enter__(self):
+        import socket
+        self.sock = socket.create_connection((self.host, 30002), timeout=2.)
+        self.sock.settimeout(J7_REPORT_TIMEOUT_S)
+        self.thread = threading.Thread(target=self._run, name="J7-rich", daemon=True)
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_):
+        import socket
+        self.stopping.set()
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        self.sock.close()
+        self.thread.join(timeout=1.)
+
+    def _run(self):
+        try:
+            while not self.stopping.is_set():
+                v, feedback = _j7_packet(self.sock)
+                with self.cv:
+                    state, _, mode = feedback
+                    if self.transition is None:
+                        if mode != self.mode or state == 5:
+                            raise RuntimeError(f"Unexpected mode={mode}, state={state}")
+                    elif mode not in (self.mode, self.transition) or state == 1:
+                        raise RuntimeError("Unexpected motion or mode during switch")
+                    now = time.monotonic()
+                    if self.seq and now-self.last > J7_REPORT_TIMEOUT_S:
+                        raise TimeoutError("J7 report gap")
+                    self.seq += 1
+                    self.last, self.value = now, v
+                    self.feedback = feedback
+                    self.peak = max(self.peak, abs(v))
+                    if self.hit is None and abs(v) + 1e-7 >= self.limit:
+                        self.hit = v
+                    self.cv.notify_all()
+        except Exception as exc:
+            with self.cv:
+                self.error = exc
+                self.cv.notify_all()
+
+    def check(self, fresh=False):
+        with self.cv:
+            if fresh:
+                old = self.seq
+                if not self.cv.wait_for(lambda: self.error or self.seq > old,
+                                        timeout=J7_REPORT_TIMEOUT_S):
+                    raise TimeoutError("J7 fresh report timeout")
+            if self.error:
+                raise RuntimeError("J7 monitoring failed") from self.error
+            if not self.seq or time.monotonic()-self.last > J7_REPORT_TIMEOUT_S:
+                raise TimeoutError("J7 stale report")
+            return self.hit is not None
+
+
+def _j7_open(xarm7, hand_worker, start, goal, angle, velocity, acceleration,
+             records, path, watch, spacer_plan, torque_log=None):
+    phase = _j7_drive(xarm7, hand_worker, start, goal, angle, velocity, acceleration,
+                      records, path, watch, torque_log)
+    if not watch.check():
+        if phase is not None:
+            raise RuntimeError("J7 cutoff without a latched current sample")
+        return None
+    confirmed = angle
+    skipped = phase == "rotation_cutoff"
+    phase = phase or "target_reached"
+
+    # A latched application threshold can end the push. Do not clear faults
+    # or continue on a trip before the first completed spacer command.
+    if not (0 < confirmed <= angle + 1e-6):
+        raise RuntimeError("J7 before confirmed SP_ROT movement; insertion blocked")
+    wait_xarm_motion_done(xarm7)
+    assert_xarm_normal(xarm7)
+    samples = []
+    for _ in range(2):
+        watch.check(fresh=True)
+        if watch.feedback[0] != 2 or xarm7.get_state() != 2:
+            raise RuntimeError("J7: no idle confirmation")
+        sample = np.array(xarm7.get_tcp_pose(is_radian=True), dtype=float).reshape(6)
+        if not np.isfinite(sample).all():
+            raise RuntimeError("J7: invalid TCP feedback")
+        samples.append(sample)
+    actual = samples[-1]
+    drift = actual-samples[0]
+    if (np.max(np.abs(drift[:3])) > .15 or
+            np.max(np.abs(np.rad2deg(np.arctan2(np.sin(drift[3:]),np.cos(drift[3:]))))) > .15):
+        raise RuntimeError("J7: TCP still moving")
+    moved = float(actual[1]-start[1])
+    planned = float(goal[1]-start[1])
+    measured_dy = moved
+    if skipped:
+        # 回転完了時点で閾値到達。Y指令は出していないため復帰量もゼロ。
+        _j7_verify_stopped_pose(actual, start)
+        if abs(moved) > .15:
+            raise RuntimeError("J7 unexpected Y travel before push")
+        moved = 0.0
+    elif moved > 0 or moved < planned-.25:
+        raise RuntimeError("J7: missing or out-of-range Y travel")
+    fraction = min(1., moved/planned)
+    # Reject a geometrically insufficient opening. This is only a projection
+    # based on the last acknowledged SP_ROT target, not a measured gap.
+    length = float(spacer_plan.triangular_geometry.spacer_effective_length_mm)
+    width = float(spacer_plan.book_width_mm)
+    margin = float(spacer_plan.clearance_mm)
+    projected = length*math.sin(math.radians(confirmed))
+    if (not all(map(math.isfinite,(width,length,margin,projected))) or
+            width <= 0 or margin < 0 or projected < width+margin):
+        raise RuntimeError(f"J7: estimated opening insufficient {projected:.2f} mm")
+    angular = goal[3:]-start[3:]
+    expected = start.copy()
+    expected[1] += moved
+    expected[3:] += fraction*np.arctan2(np.sin(angular),np.cos(angular))
+    _j7_verify_stopped_pose(actual, expected)
+    watch.check()
+    assert_xarm_normal(xarm7)
+    if xarm7.arm.mode != 0 or xarm7.get_err_warn() != (0, 0) or xarm7.get_state() != 2:
+        raise RuntimeError("J7 insertion requires normal position mode")
+    result = dict(type="j7_push_complete", actual_dy_mm=moved, planned_dy_mm=planned,
+                  cutoff_phase=phase, y_skipped=skipped, measured_dy_mm=measured_dy,
+                  hit_A=watch.hit, peak_abs_A=watch.peak, sp_rot_ack_deg=confirmed,
+                  projected_mm=projected, expected_pose=expected.tolist(),
+                  stopped_pose=actual.tolist(), progress=fraction)
+    records.append(result)
+    _save_storage_0911_motion_log(path,records)
+    watch.check()
+    print("[J7 PUSH COMPLETE] -> insertion checks", result, flush=True)
+    return result
+
+
+def _j7_verify_stopped_pose(actual, expected):
+    err = np.asarray(actual,dtype=float)-np.asarray(expected,dtype=float)
+    degrees = np.rad2deg(np.arctan2(np.sin(err[3:]),np.cos(err[3:])))
+    if (not np.isfinite(err).all() or
+            np.max(np.abs(err[:3])) > STORAGE_INSERT_XYZ_TOLERANCE_MM or
+            abs(err[1]) > .25 or np.max(np.abs(degrees[:2])) > .30 or
+            abs(degrees[2]) > STORAGE_INSERT_YAW_TOLERANCE_DEG):
+        raise RuntimeError("J7: TCP outside planned partial trajectory")
+
+
+def _j7_drive(xarm7, hand_worker, start, goal, angle, velocity, acceleration,
+              records, path, watch, torque_log=None):
+    dy = float(goal[1]-start[1])
+    if not np.isfinite([*start, *goal, angle, velocity, acceleration]).all() or dy >= 0 or min(angle, velocity, acceleration) <= 0:
+        raise RuntimeError("Invalid left-book trajectory")
+    speed = min(float(velocity), J7_CONTINUOUS_SPEED_MM_S)
+    acceleration = min(float(acceleration), J7_CONTINUOUS_ACCELERATION_MM_S2)
+    def pose():
+        p = np.asarray(xarm7.get_tcp_pose(is_radian=True), dtype=float).reshape(6)
+        if not np.isfinite(p).all():
+            raise RuntimeError("Invalid measured pose")
+        return p
+    def log(phase):
+        row = dict(type="j7_open", phase=phase, j7_A=watch.value,
+                   peak_abs_A=watch.peak, hit_A=watch.hit, limit_A=watch.limit,
+                   actual_pose=pose().tolist())
+        records.append(row)
+        _save_storage_0911_motion_log(path, records)
+        print("[J7]", row, flush=True)
+    api = xarm7.arm
+
+    def status(allowed):
+        state = xarm7.get_state()
+        err, warn = xarm7.get_err_warn()
+        if not api.connected or err or warn or state not in allowed:
+            raise RuntimeError(f"J7 blocked: state={state} err={err} warn={warn}")
+        return state
+
+    def switch(target):
+        # Only a locally requested idle mode change may enter MODE_CHANGED.
+        # Never clear an error, enable a motor or resume an external stop.
+        watch.check(fresh=True)
+        status((2,))
+        with watch.cv:
+            if watch.feedback[0] != 2 or api.mode != watch.mode:
+                raise RuntimeError("J7 mode switch requires idle feedback")
+            watch.transition = target
+        if api.set_mode(target) != 0:
+            raise RuntimeError(f"J7 mode {target} rejected")
+        until = time.monotonic()+.45
+        while True:
+            watch.check(fresh=True)
+            state, _, mode = watch.feedback
+            if time.monotonic() >= until:
+                raise TimeoutError(f"J7 mode {target} not confirmed")
+            if mode == target and api.mode == target and state in (2,5) and xarm7.get_state() == state:
+                break
+        if status((2,5)) == 5:
+            watch.check()
+            if (watch.feedback[2] != target or watch.feedback[0] != 5
+                    or api.mode != target or status((5,)) != 5
+                    or api.set_state(0) != 0):
+                raise RuntimeError("J7 mode initialization failed")
+        while time.monotonic() < until:
+            watch.check(fresh=True)
+            with watch.cv:
+                if watch.feedback[0] == 2 and watch.feedback[2] == target:
+                    watch.mode = target
+                    watch.transition = None
+                    break
+        else:
+            raise TimeoutError("J7 mode change did not settle")
+        status((2,))
+        print(f"[J7 MODE] mode={target} idle", flush=True)
+
+    watch.check(fresh=True)
+    assert_xarm_normal(xarm7)
+    if xarm7.get_state() != 2 or watch.check():
+        raise RuntimeError("J7 not ready before spacer rotation")
+    import re
+    code, version = api.get_version()
+    fw = re.search(r"(?<![0-9])v?([0-9]+)[.]([0-9]+)[.]([0-9]+)", str(version))
+    if code != 0 or not fw or tuple(map(int, fw.groups())) < (1,11,0):
+        raise RuntimeError(f"J7 requires verified firmware >=1.11.0: {version}")
+    print(f"[J7 FW] {version}", flush=True)
+    log("before_rotation")
+    if watch.check() or api.mode != 0:
+        raise RuntimeError("J7 not ready before SP_ROT")
+    _j7_verify_stopped_pose(pose(), start)
+    switch(7)
+    _j7_verify_stopped_pose(pose(), start)
+    status((2,))
+    hit = watch.check(fresh=True)
+    if watch.feedback[0] != 2 or api.mode != 7:
+        raise RuntimeError("J7 invalid mode before Y motion")
+    if hit or watch.check():
+        switch(0)
+        raise RuntimeError("J7 cutoff before SP_ROT start; opening unconfirmed")
+
+    def rotate():
+        if watch.check():
+            raise RuntimeError("J7 cutoff before SP_ROT dispatch")
+        if torque_log is not None:
+            torque_log.mark("SP_ROT_START")
+        if hand_worker.rotate_spacer(angle) is False:
+            raise RuntimeError("SP_ROT failed")
+        if torque_log is not None:
+            torque_log.mark("SP_ROT_DONE")
+
+    def check_rotation():
+        if rotation.done():
+            rotation.result()  # Propagate worker failures during asynchronous MoveL.
+
+    print(f"[J7 PARALLEL] SP_ROT={angle:.2f} deg speed={speed} mm/s "
+          f"acc={acceleration} mm/s^2 limit={watch.limit} A", flush=True)
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="J7_SP_ROT") as pool:
+        try:
+            rotation = pool.submit(rotate)
+            check_rotation()
+            skipped = watch.check()
+            if not skipped:
+                if xarm7._moveL(goal.tolist(), speed, acceleration, True) != 0:
+                    raise RuntimeError("Continuous MoveL rejected")
+                hold_deadline = None
+                hold = None
+                stable_since = None
+                while True:
+                    check_rotation()
+                    hit = watch.check()
+                    state, y, mode = watch.feedback
+                    if mode != 7 or y > start[1]+.25 or y < goal[1]-.25:
+                        raise RuntimeError("J7 invalid mode or Y outside trajectory")
+                    if hold_deadline is not None and time.monotonic() >= hold_deadline:
+                        raise TimeoutError(f"J7 cutoff stop unconfirmed: y={y:.3f} state={state}")
+                    if hit and hold is None:
+                        # Mode 7 replaces the running target. Never queue a second MoveL in Mode 0.
+                        hold = pose()
+                        if not goal[1]-.25 <= hold[1] <= start[1]+.25:
+                            raise RuntimeError("J7 hold target outside Y range")
+                        status((1,2))
+                        watch.check()
+                        if api.mode != 7 or watch.feedback[2] != 7:
+                            raise RuntimeError("Online planning lost")
+                        if xarm7._moveL(hold.tolist(), speed, acceleration, True) != 0:
+                            raise RuntimeError("J7 target replacement failed")
+                        hold_deadline = time.monotonic()+1.
+                        stable_since = None
+                        print(f"[J7 CUTOFF] hit={watch.hit} hold_y={hold[1]:.3f}", flush=True)
+                        continue
+                    target = goal if hold is None else hold
+                    if hold is not None and abs(y-hold[1]) > .25:
+                        raise RuntimeError("J7 hold drift")
+                    if state == 2 and abs(y-target[1]) <= .2:
+                        if stable_since is None:
+                            stable_since = time.monotonic()
+                        if time.monotonic()-stable_since >= .12:
+                            status((2,))
+                            _j7_verify_stopped_pose(pose(), target)
+                            break
+                    else:
+                        stable_since = None
+                    with watch.cv:
+                        watch.cv.wait_for(lambda: watch.error or
+                                          (hold is None and watch.hit is not None), timeout=.01)
+            # Independent motion profiles. Only the insertion requires both.
+            while not rotation.done():
+                watch.check(fresh=True)
+                if watch.feedback[0] != 2 or watch.feedback[2] != 7:
+                    raise RuntimeError("J7 left idle while waiting for SP_ROT")
+            rotation.result()
+            watch.check(fresh=True)
+            status((2,))
+            _j7_verify_stopped_pose(pose(), start if skipped else target)
+        except BaseException:
+            # Stop the arm before waiting for any outstanding worker RPC.
+            xarm7.emergency_stop()
+            raise
+    log("rotation_complete")
+    switch(0)
+    watch.check(fresh=True)
+    _j7_verify_stopped_pose(pose(), start if skipped else target)
+    if skipped:
+        return "rotation_cutoff"
+    log("cutoff" if watch.hit is not None else "complete")
+    if watch.hit is not None:
+        return "push_cutoff"
+
+
 def open_tilted_spacer_y_roll_parallel(
         *,
         hand_worker: Any,
@@ -279,8 +877,11 @@ def open_tilted_spacer_y_roll_parallel(
         pre_insert_original_pose: np.ndarray,
         motion_records: list[dict[str, Any]],
         motion_log_path: Path,
+        spacer_plan=None,
+        j7_result=None,
+        torque_log=None,
 ) -> float:
-    """Perform SP_ROT and ONE xArm Y/Roll(/Yaw) MoveL concurrently.
+    """Open SP_ROT and move Y/Roll concurrently. Physical LEFT uses continuous J7-limited motion.
 
     The xArm has only one active motion command. This helper joins the
     Dynamixel rotation thread and verifies xArm target before insertion.
@@ -338,17 +939,20 @@ def open_tilted_spacer_y_roll_parallel(
     else:
         # Real-world left book tilt: original Yaw is recovered concurrently.
         target_pose[5] = float(original[5])
-        velocity = float(TILTED_SPACER_INSERT_VELOCITY_MM_S)
-        acceleration = float(TILTED_SPACER_INSERT_ACCELERATION_MM_S2)
+        velocity = J7_CONTINUOUS_SPEED_MM_S
+        acceleration = J7_CONTINUOUS_ACCELERATION_MM_S2
         xyz_tolerance_mm = float(STORAGE_INSERT_XYZ_TOLERANCE_MM)
 
-    print("\n[PARALLEL SP_ROT + xArm Y/ROLL/YAW]")
+    label = "PARALLEL SP_ROT + xArm Y/ROLL/YAW"
+    if classification == "triangular_right_tilted":
+        label = "PARALLEL SP_ROT + J7 online Y/ROLL/YAW"
+    print(f"\n[{label}]")
     print(f"classification={classification}; SP_ROT={angle:+.2f}deg")
     print(f"xArm dY={dy:+.2f}mm; Roll offset from base={-roll_offset_deg:+.2f}deg")
     print(f"xArm target pose={target_pose.tolist()}")
     motion_records.append({
         "type": "motion_command",
-        "label": "PARALLEL SP_ROT + xArm Y/ROLL/YAW",
+        "label": label,
         "start_tcp_pose_mm_rad": start_pose.tolist(),
         "target_tcp_pose_mm_rad": target_pose.tolist(),
         "sp_rot_command_deg": angle,
@@ -362,11 +966,26 @@ def open_tilted_spacer_y_roll_parallel(
     if classification == "triangular_right_tilted":
         time.sleep(SPACER_ROTATION_START_DELAY_SEC)
 
+        with _J7Watch(xarm7.host, J7_CUTOFF_A) as watch:
+            if spacer_plan is None or j7_result is None:
+                raise RuntimeError("J7 insertion context missing")
+            result = _j7_open(xarm7, hand_worker, start_pose, target_pose, angle,
+                              velocity, acceleration, motion_records, motion_log_path,
+                              watch, spacer_plan, torque_log)
+            if result is not None:
+                j7_result.update(result)
+        return float(roll_offset_deg)
+
     rotation_errors: list[Exception] = []
 
     def rotate() -> None:
         try:
-            hand_worker.rotate_spacer(angle)
+            if torque_log is not None:
+                torque_log.mark("SP_ROT_START")
+            if hand_worker.rotate_spacer(angle) is False:
+                raise RuntimeError("SP_ROT opening failed")
+            if torque_log is not None:
+                torque_log.mark("SP_ROT_DONE")
         except Exception as exc:
             rotation_errors.append(exc)
 
@@ -438,6 +1057,31 @@ IMAGE_MERGE_SETTLE_AFTER_MOVE_SEC = 0.05  # short settling; verify vibration/blu
 IMAGE_MERGE_CAMERA_FPS = 15  # set to 6 if the actual RGB-D stream is unsupported
 
 
+def _verify_gap_inset(res, classification):
+    """異なる版の認識結果や左右の不一致を実機指令に渡さない。"""
+    info = res.get("gap_inset") or {}
+    expected = {"triangular_right_tilted": "right",
+                "triangular_left_tilted": "left"}.get(classification)
+    if not expected or info.get("method") != "edge_normal_v2" or info.get("side") != expected:
+        raise RuntimeError("Gap inset missing or side mismatch: check Storage_SAM3_merge_geometry.py")
+    x, y = info["selected_x"], info["target_y"]
+    lo, hi = info["allowed_x"]
+    mask = np.asarray(res["selected_space_mask"], dtype=bool)
+    if (res.get("target_3d_mode") != "depth_ref" or
+            tuple(res["first_target_px_selected"]) != (x, y) or
+            mask.ndim != 2 or not 0 <= y < mask.shape[0] or
+            not 0 <= lo <= x <= hi < mask.shape[1] or not mask[y, x]):
+        raise RuntimeError("Gap inset: invalid point or depth mode")
+    print(f"[GAP INSET] image_side={expected} pixel=({x},{y}) "
+          f"normal_inset={info['actual_inset_mm']:.3f} mm clamped={info['clamped']}", flush=True)
+
+
+def _open_with_payload(callback, **kwargs):
+    if callback is None:
+        return open_tilted_spacer_y_roll_parallel(**kwargs)
+    return callback(open_tilted_spacer_y_roll_parallel, **kwargs)
+
+
 def run_one_storage_cycle(
         *,
         hand_worker: Any,
@@ -451,6 +1095,7 @@ def run_one_storage_cycle(
         sweep_center_pose=None,
         sweep_mm: float = 70.0,
         on_stage_update=None,
+        during_spacer_open=None,
 ) -> bool:
     """Run one complete grasp/recognition/storage/return cycle.
 
@@ -476,6 +1121,7 @@ def run_one_storage_cycle(
         TCP_VEL_2,
     )
 
+    _shelf_trace = None
     try:
         book_width_mm = float(book_width_mm)
         if not math.isfinite(book_width_mm) or book_width_mm <= 0.0:
@@ -873,8 +1519,7 @@ def run_one_storage_cycle(
             raise RuntimeError("Mandatory spacer plan required; direct insertion prohibited")
         angle_rad, first_target_cam, res = selected_candidate.result
         decision = selected_candidate.decision
-        # Freeze the original classification/capture choice, then correct only
-        # the final selected mask used by target selection and visualization.
+        _verify_gap_inset(res, decision.classification)
         # 最終的に採用した認識画像を親フォルダに保存
         selected_final_path = (
                 Path(selected_candidate.shot_dir)
@@ -1145,31 +1790,8 @@ def run_one_storage_cycle(
             depth_plan["reach_target_xyz_mm"],
             dtype=np.float64,
         ).reshape(3)
-        before_reach_y_mm = float(normal_reach_target_xyz[1])
-        normal_reach_target_xyz = apply_tilted_reach_y_correction(
-            normal_reach_target_xyz,
-            decision.classification,
-        )
-        if decision.classification in {
-            "triangular_left_tilted",
-            "triangular_right_tilted",
-        }:
-            reach_y_correction_mm = (
-                    float(normal_reach_target_xyz[1]) - before_reach_y_mm
-            )
-            real_world_direction = (
-                "LEFT" if reach_y_correction_mm > 0.0 else "RIGHT"
-            )
-            print("\n[TILTED REACH Y CORRECTION]")
-            print(f"space_type = {decision.classification}")
-            print(f"before Y = {before_reach_y_mm:.3f} mm")
-            print(
-                f"correction = {reach_y_correction_mm:+.1f} mm "
-                f"(real-world {real_world_direction})"
-            )
-            print(
-                f"after Y = {float(normal_reach_target_xyz[1]):.3f} mm"
-            )
+        # 左右補正は認識画像で完了済み。ロボット座標で重ねて加算しない。
+        print(f"[GAP REACH] target Y={normal_reach_target_xyz[1]:.3f} mm, extra Y=0 mm")
         reach_target_xyz = normal_reach_target_xyz.copy()
         tilted_reach_z_offset_mm: float | None = None
         if decision.classification in {
@@ -1303,6 +1925,11 @@ def run_one_storage_cycle(
         # SP_LINは同期APIで位置到達を確認する。AUTO_RUNでは
         # 別スレッドで実行してxArmリーチングとの並行動作を維持する。
         spacer_required = spacer_plan.spacer_required
+        if spacer_required:
+            try:
+                _shelf_trace = _ShelfTorqueLog(xarm7.host, capture_cycle_root)
+            except Exception as exc:
+                print(f"[J1-J7 LOG] unavailable: {exc!r}", flush=True)
         sp_lin_completed = False
 
         if on_stage_update is not None:
@@ -1371,6 +1998,7 @@ def run_one_storage_cycle(
                     print("[WARN] moveJ_to_capture_right failed:", exc)
                 return False
 
+        j7_result = {}
         pre_insert_original_pose = None
         restore_roll_offset_deg = 0.0
         if spacer_required:
@@ -1391,6 +2019,8 @@ def run_one_storage_cycle(
 
             # 固定時間ではなく、同期APIの正常完了を回転開始条件とする。
             print("[SP_LIN] target reached -> proceed to SP_ROT")
+            if _shelf_trace is not None:
+                _shelf_trace.mark("PRE_ROTATION")
 
             print(
                 "[STORAGE SPACER] correct tilted neighbor: "
@@ -1417,7 +2047,9 @@ def run_one_storage_cycle(
                 pre_insert_original_pose = np.asarray(
                     xarm7.get_tcp_pose(is_radian=True), dtype=np.float64,
                 ).reshape(6).copy()
-                restore_roll_offset_deg = open_tilted_spacer_y_roll_parallel(
+                restore_roll_offset_deg = _open_with_payload(
+                    during_spacer_open,
+                    torque_log=_shelf_trace,
                     hand_worker=hand_worker,
                     xarm7=xarm7,
                     classification=decision.classification,
@@ -1434,7 +2066,9 @@ def run_one_storage_cycle(
                 if left_tilt_original_pose is None:
                     raise RuntimeError("left-tilted original reach pose missing")
                 pre_insert_original_pose = left_tilt_original_pose.copy()
-                restore_roll_offset_deg = open_tilted_spacer_y_roll_parallel(
+                restore_roll_offset_deg = _open_with_payload(
+                    during_spacer_open,
+                    torque_log=_shelf_trace,
                     hand_worker=hand_worker,
                     xarm7=xarm7,
                     classification=decision.classification,
@@ -1444,7 +2078,13 @@ def run_one_storage_cycle(
                     pre_insert_original_pose=pre_insert_original_pose,
                     motion_records=motion_records,
                     motion_log_path=motion_log_path,
+                    spacer_plan=spacer_plan,
+                    j7_result=j7_result,
                 )
+                if j7_result:
+                    tilted_pre_insert_y_mm = j7_result["actual_dy_mm"]
+            if _shelf_trace is not None:
+                _shelf_trace.mark("PRE_INSERT")
             print(
                 "[STORAGE SPACER] SP_LIN stays extended during insertion; "
                 "SP_ROT remains deployed during insertion"
@@ -1566,11 +2206,18 @@ def run_one_storage_cycle(
                 + np.deg2rad(LEFT_BOOK_TILTED_REACH_PITCH_DEG),
                 float(pre_insert_original_pose[5]),
             ], dtype=np.float64)
+            if j7_result:
+                # Validate against the planned pose at the measured fraction.
+                # The existing first insertion interpolates to the original
+                # Roll/Yaw goals while moving +X and restoring part of Y.
+                _j7_verify_stopped_pose(actual_tilted_pose, j7_result["expected_pose"])
+                target_rpy = np.asarray(j7_result["expected_pose"][3:], dtype=float)
             orientation_error_deg = np.rad2deg(np.arctan2(
                 np.sin(actual_tilted_pose[3:6] - target_rpy),
                 np.cos(actual_tilted_pose[3:6] - target_rpy),
             ))
-            print("[LEFT-BOOK PRE-INSERT] Y+Roll+Yaw completed during SP_ROT")
+            print("[LEFT-BOOK PRE-INSERT] partial pose" if j7_result else
+                  "[LEFT-BOOK PRE-INSERT] Y+Roll+Yaw completed during SP_ROT")
             print("[LEFT-BOOK PRE-INSERT] orientation errors [deg] =", orientation_error_deg.tolist())
             if abs(orientation_error_deg[0]) > 0.3 or abs(orientation_error_deg[1]) > 0.3 or abs(
                     orientation_error_deg[2]) > STORAGE_INSERT_YAW_TOLERANCE_DEG:
@@ -1585,6 +2232,14 @@ def run_one_storage_cycle(
             if decision.classification == "triangular_right_tilted"
             else TCP_ACC_2
         )
+
+        # Slow trial only for the first shelf insertion following left-book opening.
+        # Never increase an already lower local setting. Reverse delay is unchanged.
+        if spacer_required and decision.classification == "triangular_right_tilted":
+            spacer_insert_velocity = min(float(spacer_insert_velocity), 15.0)
+            spacer_insert_acceleration = min(float(spacer_insert_acceleration), 7.5)
+            print(f"[SHELF FIRST INSERT] v={spacer_insert_velocity:.2f} mm/s "
+                  f"a={spacer_insert_acceleration:.2f} mm/s^2 reverse_delay=0s", flush=True)
 
         # RIGHT tilt: restore only Yaw. Roll is kept unchanged throughout.
         # LEFT tilt: Roll and Yaw both reached their targets during opening,
@@ -1623,8 +2278,51 @@ def run_one_storage_cycle(
             )
         # 嶋崎改良 終了
 
-        # Start SP_ROT reverse 1 second after the xArm insertion command starts.
+        if j7_result:
+            assert_xarm_normal(xarm7)
+            if (xarm7.get_state() != 2 or xarm7.arm.mode != 0
+                    or xarm7.get_err_warn() != (0, 0)):
+                raise RuntimeError("Arm not ready for insertion after J7 cutoff")
+            _j7_verify_stopped_pose(xarm7.get_tcp_pose(is_radian=True),
+                                    j7_result["expected_pose"])
+            print("[J7 NEXT] first insertion, dY return mm =", first_insert_y_restore_mm)
+        # Same dispatch event for both commands, without a timed delay on this side.
+        reverse_now = spacer_required and decision.classification == "triangular_right_tilted"
+        if reverse_now:
+            from storage.motion import MAX_SP_ROT_OVERSHOOT_DEG
+            reverse_angle = float(SPACER_RESET_OVERSHOOT_DEG)
+            if not (math.isfinite(reverse_angle) and 0 < reverse_angle <= MAX_SP_ROT_OVERSHOOT_DEG):
+                raise ValueError(f"Invalid reverse angle: {reverse_angle}")
+
+        def _reverse_on_insert(*, hand_worker, insertion_command_started,
+                               insertion_reverse_cancel, insertion_reverse_done,
+                               insertion_reverse_errors):
+            try:
+                insertion_command_started.wait()
+                if insertion_reverse_cancel.is_set():
+                    return
+                api = xarm7.arm
+                if not api.connected or api.error_code or api.state in (3, 4, 5):
+                    raise RuntimeError("SP_ROT reverse blocked: xArm unavailable")
+                if insertion_reverse_cancel.is_set():
+                    return
+                if _shelf_trace is not None and _shelf_trace.origin is not None:
+                    _shelf_trace.events.put((time.monotonic(), "SP_ROT_REVERSE_REQUEST"))
+                if hand_worker.rotate_spacer(-reverse_angle) is False:
+                    raise RuntimeError("SP_ROT reverse failed")
+                print("[INSERT +0s] SP_ROT reverse complete", flush=True)
+            except Exception as exc:
+                insertion_reverse_errors.append(exc)
+            finally:
+                insertion_reverse_done.set()
+
         insertion_command_started = threading.Event()
+
+        def _joint_log_insert_start():
+            if _shelf_trace is not None:
+                _shelf_trace.mark("FIRST_INSERT_START")
+            insertion_command_started.set()
+
         insertion_reverse_cancel = threading.Event()
         insertion_reverse_done = threading.Event()
         insertion_reverse_errors: list[Exception] = []
@@ -1632,7 +2330,7 @@ def run_one_storage_cycle(
 
         if spacer_required:
             insertion_reverse_thread = threading.Thread(
-                target=reverse_sp_rot_one_second_after_insert,
+                target=_reverse_on_insert if reverse_now else reverse_sp_rot_one_second_after_insert,
                 kwargs=dict(
                     hand_worker=hand_worker,
                     insertion_command_started=insertion_command_started,
@@ -1640,7 +2338,7 @@ def run_one_storage_cycle(
                     insertion_reverse_done=insertion_reverse_done,
                     insertion_reverse_errors=insertion_reverse_errors,
                 ),
-                name="storage_sp_rot_reverse_after_1s",
+                name="storage_sp_rot_reverse_now" if reverse_now else "storage_sp_rot_reverse_after_1s",
                 daemon=False,
             )
             insertion_reverse_thread.start()
@@ -1660,12 +2358,12 @@ def run_one_storage_cycle(
                     spacer_insert_acceleration=spacer_insert_acceleration,
                     motion_records=motion_records,
                     motion_log_path=motion_log_path,
-                    on_start=insertion_command_started.set,
+                    on_start=_joint_log_insert_start,
                     first_insert_y_restore_mm=first_insert_y_restore_mm,  # 嶋崎改良
                 )
             else:
                 if spacer_required:
-                    insertion_command_started.set()
+                    _joint_log_insert_start()
                 spacer_insert_pose = move_storage_0911_relative_x(
                     xarm7=xarm7,
                     distance_mm=INSERT_WITH_SPACER_MM,
@@ -1676,8 +2374,12 @@ def run_one_storage_cycle(
                     acceleration=spacer_insert_acceleration,
                 )
 
+            if _shelf_trace is not None:
+                _shelf_trace.finish("FIRST_INSERT_DONE")
         except BaseException:
             insertion_reverse_cancel.set()
+            if _shelf_trace is not None:
+                _shelf_trace.finish("FIRST_INSERT_ERROR")
             insertion_command_started.set()  # release thread if insertion never began
             if insertion_reverse_thread is not None:
                 insertion_reverse_thread.join()
@@ -1995,10 +2697,16 @@ def run_one_storage_cycle(
         return True
 
     except BaseException:
+        if _shelf_trace is not None:
+            _shelf_trace.finish("CYCLE_ERROR")
         # Do not convert Ctrl+C or runtime/hardware failures into a next-cycle
         # request.  The process-level handler in main performs the established
         # emergency stop and one-time cleanup.
         raise
+    finally:
+        if _shelf_trace is not None:
+            _shelf_trace.finish("CYCLE_END")
+
 
 
 def store_held_book(
@@ -2010,6 +2718,7 @@ def store_held_book(
         sweep_center_pose=None,
         sweep_mm: float = 70.0,
         on_stage_update=None,
+        during_spacer_open=None,
 ) -> bool:
     """Use existing hardware; caller must confirm shelf height and capture pose.
 
@@ -2044,6 +2753,7 @@ def store_held_book(
                         on_capture_return=on_capture_return,
                         sweep_center_pose=sweep_center_pose, sweep_mm=sweep_mm,
                         on_stage_update=on_stage_update,
+                        during_spacer_open=during_spacer_open,
                     )
                 except BaseException:
                     traceback.print_exc()

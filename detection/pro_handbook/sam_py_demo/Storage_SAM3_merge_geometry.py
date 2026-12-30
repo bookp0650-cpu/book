@@ -50,6 +50,186 @@ storage_recognition = _original.storage_recognition
 time = _original.time
 
 
+# 左右の背表紙で裏付けられた隙間だけを幾何計算に使用する。
+# 1280px幅を基準とした暫定値。横方向にマスクを拡張しない。
+def _supported_gap(raw, spines, ends=None):
+    mask = np.asarray(raw, dtype=bool)
+    books = np.asarray(spines, dtype=bool)
+    if mask.ndim != 2 or books.ndim != 3 or books.shape[1:] != mask.shape or len(books) < 2:
+        raise RuntimeError("Gap guard: need two distinct spine masks")
+    h,w = mask.shape
+    occupied = books.any(axis=0)
+    if ends is not None and np.size(ends):
+        e = np.asarray(ends, dtype=bool)
+        if e.ndim != 3 or e.shape[1:] != mask.shape:
+            raise RuntimeError("Gap guard: invalid bookend masks")
+        occupied |= e.any(axis=0)
+    slack = max(1, round(4*w/1280))
+    min_width = max(2, round(3*w/1280))
+    required = max(12, round(.30 * np.count_nonzero(mask.any(axis=1))))
+    runs = []
+    for y in np.flatnonzero(mask.any(axis=1)):
+        row = mask[y] & ~occupied[y]
+        bounds = np.flatnonzero(np.diff(np.r_[False,row,False])).reshape(-1,2)
+        valid = []
+        for a,b in bounds:
+            if b-a < min_width:
+                continue
+            left = np.flatnonzero(books[:,y,max(0,a-slack-1):a].any(axis=1))
+            right = np.flatnonzero(books[:,y,b:b+slack+1].any(axis=1))
+            if left.size == right.size == 1 and left[0] != right[0]:
+                valid.append((int(y),int(a),int(b),int(left[0]),int(right[0])))
+        if len(valid) != 1:
+            continue
+        item = valid[0]
+        if runs:
+            prev = runs[-1][-1]
+            if (item[0] == prev[0]+1 and item[3:] == prev[3:]
+                    and item[1] < prev[2] and item[2] > prev[1]):
+                runs[-1].append(item)
+                continue
+        runs.append([item])
+    runs.sort(key=len,reverse=True)
+    if not runs or len(runs[0]) < required:
+        raise RuntimeError("Gap guard: insufficient contiguous bilateral support")
+    if len(runs)>1 and len(runs[1]) >= .6*len(runs[0]):
+        raise RuntimeError("Gap guard: ambiguous supported segments")
+    clean = np.zeros_like(mask)
+    for y,a,b,_,_ in runs[0]:
+        clean[y,a:b] = True
+    return clean, dict(pair=list(runs[0][0][3:]),raw_top=int(np.where(mask)[0].min()),
+                       top=runs[0][0][0],bottom=runs[0][-1][0],rows=len(runs[0]),
+                       removed_px=int(mask.sum()-clean.sum()))
+
+
+def _check_gap_pixel(mask, pixel):
+    x,y = [int(round(float(v))) for v in pixel]
+    h,w = mask.shape
+    if not (0 <= x < w and 0 <= y < h and mask[y,x]):
+        raise RuntimeError(f"Gap guard: target ({x},{y}) outside supported gap; insertion blocked")
+
+
+# 1280 px幅での暫定値。実幅は挿入姿勢での横方向の投影幅を指定。
+# None のときは画像上の余白のみ。中心がTCPと一致する場合の近似。
+SPACER_TIP_WIDTH_MM = None
+GAP_TARGET_INSET_MM = 10.0  # 目標の画像行を固定し、斜辺からの垂直距離を指定
+GAP_MARGIN_PX = 3.0
+GAP_RANSAC_TOL_PX = 3.0
+GAP_LOCAL_TOL_PX = 4.0
+
+
+def _fit_edge(y, x, tol):
+    """Deterministic two-point RANSAC on x(y), followed by inlier least squares."""
+    best = None
+    rng = np.random.default_rng(71)
+    for i, j in rng.integers(0, len(y), size=(160, 2)):
+        if abs(y[i] - y[j]) < .25 * np.ptp(y):
+            continue
+        slope = (x[j] - x[i]) / (y[j] - y[i])
+        err = np.abs(x - (x[i] + slope * (y - y[i])))
+        keep = err <= tol
+        score = (int(keep.sum()), -float(np.median(err)))
+        if best is None or score > best[0]:
+            best = score, keep
+    if best is None or best[0][0] < .65 * len(y):
+        raise RuntimeError("Gap guard: unreliable edge fit")
+    a, b = np.polyfit(y[best[1]], x[best[1]], 1)
+    keep = np.abs(x - (a*y + b)) <= tol
+    if keep.mean() < .65:
+        raise RuntimeError("Gap guard: unstable edge fit")
+    return float(a), float(b), keep
+
+
+def _guard_line(mask, side, y0, legacy_start, legacy_end):
+    y = np.flatnonzero(mask.any(axis=1))
+    rows = mask[y]
+    left = rows.argmax(axis=1)
+    right = mask.shape[1] - 1 - rows[:, ::-1].argmax(axis=1)
+    scale = mask.shape[1] / 1280.
+    side = str(side).strip().lower()
+    if side not in ("left", "right"):
+        # Some legacy versions use different side labels.
+        x1, y1 = legacy_start
+        x2, y2 = legacy_end
+        if y1 == y2:
+            raise RuntimeError("Gap guard: horizontal guide")
+        ref = x1 + (x2-x1)*(y-y1)/(y2-y1)
+        dl, dr = [np.median(np.abs(ref-e)) for e in (left, right)]
+        if abs(dl-dr) < 2*scale:
+            raise RuntimeError("Gap guard: ambiguous guide side")
+        side = "left" if dl < dr else "right"
+    edge = left if side == "left" else right
+    a, b, keep = _fit_edge(y, edge, max(1., GAP_RANSAC_TOL_PX*scale))
+    band = np.abs(y-y0) <= 5
+    if band.sum() != 11 or keep[band].sum() < 7:
+        raise RuntimeError("Gap guard: unreliable local boundary")
+    predicted = a*y0+b
+    local = float(np.median(edge[band]-a*(y[band]-y0)))
+    actual = int(edge[y == y0][0])
+    if max(abs(predicted-local), abs(predicted-actual)) > GAP_LOCAL_TOL_PX*scale:
+        raise RuntimeError("Gap guard: guide disagrees with insertion row")
+    yy = [int(y[keep][0]), int(y[keep][-1])]
+    if legacy_start[1] > legacy_end[1]:
+        yy.reverse()
+    points = [(int(round(a*t+b)), t) for t in yy]
+    if not all(0 <= x < mask.shape[1] for x, _ in points):
+        raise RuntimeError("Gap guard: invalid guide endpoints")
+    return points, dict(side=side, slope=a, fitted_x=predicted, row_edge_x=actual,
+                        local_x=local, inliers=int(keep.sum()), target_y=int(y0))
+
+
+def _guard_target(mask, info, fx, fy, depth_m):
+    mask = np.asarray(mask, dtype=bool)
+    fx, fy, depth_m = float(fx), float(fy), float(depth_m)
+    if (mask.ndim != 2 or not all(np.isfinite(t) and t > 0
+            for t in (fx, fy, depth_m, GAP_TARGET_INSET_MM))):
+        raise RuntimeError("Gap guard: invalid mask or projection parameters")
+    y = int(info["target_y"])
+    side = info["side"]
+    edge = float(info["fitted_x"])
+    if (side not in ("left", "right") or not 2 <= y < mask.shape[0]-2
+            or not 0 <= edge < mask.shape[1]):
+        raise RuntimeError("Gap guard: invalid edge or target height")
+    scale = mask.shape[1]/1280.
+    radius = max(1, int(np.ceil(GAP_MARGIN_PX*scale)))
+    if SPACER_TIP_WIDTH_MM is not None:
+        width = float(SPACER_TIP_WIDTH_MM)
+        if not all(np.isfinite(v) and v > 0 for v in (width, fx, depth_m)):
+            raise RuntimeError("Gap guard: invalid tip projection")
+        radius += int(np.ceil(width * fx / (2000.*depth_m)))
+    # Require the entire horizontal footprint in each of five nearby rows.
+    common = np.flatnonzero(mask[y-2:y+3].all(axis=0))
+    if not len(common) or common[-1]-common[0]+1 != len(common):
+        raise RuntimeError("Gap guard: no continuous local opening")
+    lo, hi = int(common[0])+radius, int(common[-1])-radius
+    if lo > hi:
+        raise RuntimeError("Gap guard: insufficient local opening for margin")
+    # 元の局所境界チェックは、補正前の許容端に対して行う。
+    nearest = lo if side == "left" else hi
+    if abs(nearest-info["row_edge_x"]) > radius + 2*abs(info["slope"]) + GAP_LOCAL_TOL_PX*scale:
+        raise RuntimeError("Gap guard: irregular local edge")
+    # 画像右辺は実世界の左の本。画像左辺は実世界の右の本。
+    sign = -1 if side == "right" else 1
+    px_per_mm = fx / (1000.0 * depth_m)
+    # 基準深度の平面に投影した斜辺 X = m Y + b。
+    # 行を固定した点の垂直距離は |X - m Y - b| / hypot(1,m)。
+    metric_slope = float(info["slope"]) * fy / fx
+    factor = float(np.hypot(1.0, metric_slope))
+    if not np.isfinite(factor):
+        raise RuntimeError("Gap guard: invalid metric slope")
+    requested = edge + sign * GAP_TARGET_INSET_MM * factor * px_per_mm
+    x = int(np.clip(round(requested), lo, hi))
+    if not mask[y-2:y+3, x-radius:x+radius+1].all():
+        raise RuntimeError("Gap guard: invalid final footprint")
+    info.update(method="edge_normal_v2", radius_px=radius,
+                tip_width_mm=SPACER_TIP_WIDTH_MM, allowed_x=[lo, hi],
+                requested_inset_mm=GAP_TARGET_INSET_MM, requested_x=float(requested),
+                clamped=bool(round(requested) != x), selected_x=x,
+                horizontal_inset_mm=float(sign*(x-edge)/px_per_mm),
+                actual_inset_mm=float(sign*(x-edge)/(px_per_mm*factor)))
+    return (x, y)
+
+
 def calculate_geometry_from_selected_space(
     rgb: np.ndarray,
     depth_u16: np.ndarray,
@@ -128,13 +308,6 @@ def calculate_geometry_from_selected_space(
         )
     except Exception as exc:
         raise RuntimeError(f"geometry calculation failed: guide boundary: {exc}") from exc
-    line_p0 = (int(round(float(p0[0]))), int(round(float(p0[1]))))
-    line_p1 = (int(round(float(p1[0]))), int(round(float(p1[1]))))
-    dx = float(line_p1[0] - line_p0[0])
-    dy = float(line_p1[1] - line_p0[1])
-    angle_rad = float(np.arctan2(dy, dx))
-    angle_deg = float(np.degrees(angle_rad))
-
     space_image_top_y = int(ys.min())
     space_image_bottom_y = int(ys.max())
     space_height_px = space_image_bottom_y - space_image_top_y + 1
@@ -145,6 +318,19 @@ def calculate_geometry_from_selected_space(
             f"required>{target_y_from_space_top_px}px"
         )
     target_y_px = space_image_top_y + int(target_y_from_space_top_px)
+    guarded_live = (getattr(recognition, "final_space_selection", None) or {}).get(
+        "override_source") == "bilateral_spine_support"
+    if guarded_live:
+        (p0, p1), guard_info = _guard_line(
+            selected_mask, guide_side, target_y_px, p0, p1)
+        guide_info = dict(guide_info, gap_guard=guard_info)
+    line_p0 = (int(round(float(p0[0]))), int(round(float(p0[1]))))
+    line_p1 = (int(round(float(p1[0]))), int(round(float(p1[1]))))
+    dx = float(line_p1[0] - line_p0[0])
+    dy = float(line_p1[1] - line_p0[1])
+    angle_rad = float(np.arctan2(dy, dx))
+    angle_deg = float(np.degrees(angle_rad))
+
     target_started = time.perf_counter()
     target_px_selected = legacy_geometry.select_target_pixel_on_line_by_y(
         line_p0,
@@ -241,6 +427,12 @@ def calculate_geometry_from_selected_space(
         depth_scale,
         recognition.roi,
     )
+    if guarded_live:
+        guard_info["guide_pixel"] = [int(v) for v in target_px_selected]
+        target_px_selected = _guard_target(selected_mask, guard_info, intr.fx, intr.fy, depth_ref_m)
+        _check_gap_pixel(selected_mask, target_px_selected)
+        storage_recognition.write_json(output_path / "gap_target.json", guard_info)
+        print(f"[GAP TARGET] {guard_info}")
     _add_timing_ms(
         timing_sink,
         "depth_ref_calculation_ms",
@@ -433,7 +625,13 @@ def calculate_geometry_from_selected_space(
             intr,
         )
     except Exception:
+        if guarded_live:
+            raise RuntimeError("Gap guard: target reprojection failed")
         target_px_projected = target_px_selected
+    if guarded_live:
+        _check_gap_pixel(selected_mask, target_px_projected)
+        if tuple(round(float(v)) for v in target_px_projected) != target_px_selected:
+            raise RuntimeError("Gap guard: reprojection changed the checked target")
 
     guide_length_plane = (
         plane
@@ -533,6 +731,7 @@ def calculate_geometry_from_selected_space(
         "centers": None,
         "guide_side": guide_side,
         "guide_info": guide_info,
+        "gap_inset": dict(guard_info) if guarded_live else None,
         "guide_boundary_points": guide_boundary_points,
         "left_tilt_from_vertical_deg": guide_info.get(
             "left_tilt_from_vertical_deg"
@@ -969,6 +1168,19 @@ def run_from_rgbd(
                     output_dir / "selected_space_mask_override_metadata.json",
                     override_metadata,
                 )
+            if (precomputed_recognition is not None and depth_ref_u16_override is not None
+                    and selected_space_mask_override is None):
+                guarded, diagnostic = _supported_gap(
+                    recognition.selected_space_mask, spine.masks, getattr(ends, "masks", None))
+                storage_recognition.save_png(output_dir / "supported_gap.png",
+                                             guarded.astype(np.uint8)*255)
+                storage_recognition.write_json(output_dir / "gap_guard.json", diagnostic)
+                print(f"[GAP GUARD] {diagnostic}")
+                recognition = _replace_selected_space_mask_and_metadata(
+                    recognition, guarded, correspondence=diagnostic,
+                    override_source="bilateral_spine_support")
+                if not recognition.selected_space.get("selection_eligible", False):
+                    raise RuntimeError("Gap guard: trimmed candidate ineligible; insertion blocked")
             result = calculate_geometry_from_selected_space(
                 image,
                 depth,
