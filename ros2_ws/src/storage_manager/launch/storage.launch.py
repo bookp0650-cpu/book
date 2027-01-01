@@ -90,23 +90,30 @@ class StorageLogRouter:
 
 def generate_launch_description():
     config_path = LaunchConfiguration('config_path')
-    storage_integration = ExecuteProcess(
-        cmd=[
-            'bash', '-lc',
-            'exec ' + PROJECT_DIR + '/.pro_hand_book_fixed/bin/python3 -u '
-            + PROJECT_DIR + '/Strage_integration_SAM3_image_merge.py < /dev/tty',
-        ],
-        cwd=PROJECT_DIR,
-        additional_env={
-            'BOOK_STORAGE_MANAGED': '1',
-            'BOOK_STORAGE_FULL_LOG': '1',
-            'BOOK_STORAGE_CONFIG_PATH': config_path,
-        },
-        name='storage_integration',
-        output='screen',
-        emulate_tty=True,
-        respawn=False,
-    )
+    router = StorageLogRouter(CAPTURE_ROOT)
+    checkpoint = router.log_dir / "insertion.json"
+
+    def process(resume):
+        return ExecuteProcess(
+            cmd=[
+                'bash', '-lc',
+                'exec ' + PROJECT_DIR + '/.pro_hand_book_fixed/bin/python3 -u '
+                + PROJECT_DIR + '/Strage_integration_SAM3_image_merge.py < /dev/tty',
+            ],
+            cwd=PROJECT_DIR,
+            additional_env={
+                'BOOK_STORAGE_MANAGED': '1',
+                'BOOK_STORAGE_FULL_LOG': '1',
+                'BOOK_INSERT_STATE': str(checkpoint),
+                'BOOK_RESUME_INSERT': '1' if resume else '0',
+                'BOOK_STORAGE_CONFIG_PATH': config_path,
+            },
+            name='storage_integration',
+            output='screen',
+            emulate_tty=True,
+            respawn=False,
+        )
+    storage_integration = process(False)
     manager = Node(
         package='storage_manager',
         executable='storage_list_trigger_node',
@@ -120,22 +127,41 @@ def generate_launch_description():
         name='height_controller',
         output='screen',
     )
-    router = StorageLogRouter(CAPTURE_ROOT)
-    handlers = []
-    for action, name in ((manager, 'storage_list_trigger_node'),
-                         (lift, 'height_controller'),
-                         (storage_integration, 'storage_integration')):
-        handlers.extend([
+    seen = set()
+
+    def watch(action, name):
+        def exited(event, context):
+            router.exited(name, event.returncode)
+            if (name != "storage_integration" or context.is_shutdown
+                    or event.returncode == 0 or not checkpoint.is_file()):
+                return None
+            try:
+                rec = json.loads(checkpoint.read_text())
+                key = (rec["index"], rec["retries"])
+                if (rec["stage"] != "INSERT" or key in seen or not 0 <= key[1] < 3):
+                    print("[RESUME] no further restart for this attempt", flush=True)
+                    return None
+                seen.add(key)
+            except Exception as exc:
+                print(f"[RESUME] invalid checkpoint: {exc}", flush=True)
+                return None
+            print(f"[RESUME] index={key[0]} restart to operator wait in 2s", flush=True)
+            child = process(True)
+            return [*watch(child, name), TimerAction(period=2.0, actions=[child])]
+        return [
             RegisterEventHandler(OnProcessIO(
                 target_action=action,
                 on_stdout=lambda event, n=name: router.output(n, 'stdout', event.text),
                 on_stderr=lambda event, n=name: router.output(n, 'stderr', event.text),
             )),
-            RegisterEventHandler(OnProcessExit(
-                target_action=action,
-                on_exit=lambda event, context, n=name: router.exited(n, event.returncode),
-            )),
-        ])
+            RegisterEventHandler(OnProcessExit(target_action=action, on_exit=exited)),
+        ]
+
+    handlers = []
+    for action, name in ((manager, 'storage_list_trigger_node'),
+                         (lift, 'height_controller'),
+                         (storage_integration, 'storage_integration')):
+        handlers.extend(watch(action, name))
     return LaunchDescription([
         DeclareLaunchArgument(
             'config_path',

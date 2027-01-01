@@ -57,6 +57,9 @@ class RealSensePersistentSession:
             max_stale_frames_to_drain
         )
 
+        self.pipeline_restart_count = 0
+        self._serial = None
+        self._failure = None
         self.start_count = 0
         self.capture_count = 0
         self.stop_count = 0
@@ -89,41 +92,120 @@ class RealSensePersistentSession:
                 )
 
             print("[CAMERA] persistent RealSense start")
-            self._pipeline = rs.pipeline()
-            self._config = rs.config()
-            self._config.enable_stream(
-                rs.stream.color,
-                self.width,
-                self.height,
-                rs.format.bgr8,
-                self.fps,
-            )
-            self._config.enable_stream(
-                rs.stream.depth,
-                self.width,
-                self.height,
-                rs.format.z16,
-                self.fps,
-            )
-            self._align = rs.align(rs.stream.color)
-
-            pipeline_start_started = time.perf_counter()
-            self._profile = self._pipeline.start(self._config)
-            self.pipeline_start_time_s = (
-                time.perf_counter() - pipeline_start_started
-            )
-            self._started = True
+            self._open_pipeline()
             self._ever_started = True
             self.start_count += 1
 
-            warmup_started = time.perf_counter()
+    def _open_pipeline(self, serial=None):
+        pipeline = rs.pipeline()
+        config = rs.config()
+        if serial:
+            config.enable_device(serial)
+        config.enable_stream(rs.stream.color, self.width, self.height,
+                             rs.format.bgr8, self.fps)
+        config.enable_stream(rs.stream.depth, self.width, self.height,
+                             rs.format.z16, self.fps)
+        align = rs.align(rs.stream.color)
+        begin = time.perf_counter()
+        profile = pipeline.start(config)
+        try:
+            startup = time.perf_counter() - begin
+            actual = _device_info(profile.get_device(), rs.camera_info.serial_number)
+            if serial and actual != serial:
+                raise RuntimeError("RealSense serial mismatch after restart")
+            begin = time.perf_counter()
             for _ in range(self.warmup_frame_count):
-                self._pipeline.wait_for_frames()
-            self.initial_warmup_time_s = time.perf_counter() - warmup_started
-            print(
-                "[CAMERA] warm-up complete: "
-                f"discarded={self.warmup_frame_count}"
-            )
+                pipeline.wait_for_frames()
+            warmup = time.perf_counter() - begin
+        except BaseException:
+            pipeline.stop()
+            raise
+        if serial is None:
+            self.pipeline_start_time_s = startup
+            self.initial_warmup_time_s = warmup
+        self._serial = actual
+        self._pipeline, self._config = pipeline, config
+        self._profile, self._align = profile, align
+        self._started = True
+        print(f"[CAMERA] warm-up complete: discarded={self.warmup_frame_count}")
+
+    def _close_pipeline(self):
+        try:
+            self._pipeline.stop()
+        finally:
+            self._pipeline = self._profile = self._align = self._config = None
+            self._started = False
+
+    def _read_pair(self, require_stale_queue_drained):
+        stale_frame_count = 0
+        stale_queue_empty_before_wait = False
+        while (
+            stale_frame_count < self.max_stale_frames_to_drain
+        ):
+            pending_frames = self._pipeline.poll_for_frames()
+            if not pending_frames:
+                stale_queue_empty_before_wait = True
+                break
+            stale_frame_count += 1
+
+        if (
+            require_stale_queue_drained
+            and not stale_queue_empty_before_wait
+        ):
+            pending_frames = self._pipeline.poll_for_frames()
+            if pending_frames:
+                raise RuntimeError(
+                    "RealSense stale-frame drain limit reached before the "
+                    "queue became empty; refusing capture"
+                )
+            stale_queue_empty_before_wait = True
+
+        frames = self._pipeline.wait_for_frames()
+        if not frames or not frames.get_color_frame() or not frames.get_depth_frame():
+            raise RuntimeError("incomplete RealSense frames before alignment")
+        aligned = self._align.process(frames)
+        if not aligned:
+            raise RuntimeError("empty RealSense alignment result")
+        color, depth = aligned.get_color_frame(), aligned.get_depth_frame()
+        if not color or not depth:
+            raise RuntimeError("incomplete RealSense frames after alignment")
+        return color, depth, stale_frame_count, stale_queue_empty_before_wait
+
+    def _acquire(self, strict):
+        # Keep retries here so callers never have to move back to a prior view.
+        failures = []
+        for attempt in range(1, 5):
+            try:
+                pair = self._read_pair(strict)
+            except RuntimeError as exc:
+                failures.append(str(exc))
+            else:
+                if failures:
+                    print(f"[CAMERA RECOVERY] acquired fresh pair on attempt={attempt}")
+                return (*pair, failures)
+
+            # Leave the exception handler first to release SDK frame references.
+            print(f"[CAMERA RECOVERY] attempt={attempt}/4 failed: {failures[-1]}")
+            if attempt < 3:
+                print("[CAMERA RECOVERY] rebuilding align")
+                self._align = rs.align(rs.stream.color)
+                continue
+            if attempt == 4 or not self._serial:
+                reason = ("retry exhausted" if attempt == 4
+                          else "serial unavailable, cannot select original camera")
+                self._failure = f"RealSense {reason}: {failures[-1]}"
+                self.stop()
+                raise RuntimeError(self._failure)
+
+            print("[CAMERA RECOVERY] restarting pipeline on same camera")
+            try:
+                self._close_pipeline()
+                time.sleep(0.3)
+                self._open_pipeline(self._serial)
+                self.pipeline_restart_count += 1
+            except Exception as exc:
+                self._failure = f"RealSense pipeline restart failed: {exc}"
+                raise RuntimeError(self._failure) from exc
 
     def capture(
         self,
@@ -134,11 +216,11 @@ class RealSensePersistentSession:
         capture_context: dict[str, Any] | None = None,
         require_stale_queue_drained: bool = False,
     ) -> tuple[np.ndarray, np.ndarray, object, float, dict]:
-        """Save one post-request aligned RGB-D pair without stopping."""
+        """Acquire one aligned RGB-D pair, recovering the camera if needed."""
         with self._lock:
             if not self._started:
                 raise RuntimeError(
-                    "persistent RealSense session is not started"
+                    self._failure or "persistent RealSense session is not started"
                 )
             if (
                 self._pipeline is None
@@ -169,40 +251,18 @@ class RealSensePersistentSession:
                 f"count={self.capture_count + 1}"
             )
 
-            stale_frame_count = 0
-            stale_queue_empty_before_wait = False
-            while (
-                stale_frame_count < self.max_stale_frames_to_drain
-            ):
-                pending_frames = self._pipeline.poll_for_frames()
-                if not pending_frames:
-                    stale_queue_empty_before_wait = True
-                    break
-                stale_frame_count += 1
-
-            if (
+            (color_frame, raw_depth, stale_frame_count,
+             stale_queue_empty_before_wait, failures) = self._acquire(
                 require_stale_queue_drained
-                and not stale_queue_empty_before_wait
-            ):
-                pending_frames = self._pipeline.poll_for_frames()
-                if pending_frames:
-                    raise RuntimeError(
-                        "RealSense stale-frame drain limit reached before the "
-                        "queue became empty; refusing capture"
-                    )
-                stale_queue_empty_before_wait = True
-
-            frames = self._pipeline.wait_for_frames()
-            aligned = self._align.process(frames)
-            depth_frame = depth_filter(aligned.get_depth_frame())
-            color_frame = aligned.get_color_frame()
+            )
+            depth_frame = depth_filter(raw_depth)
             if not depth_frame or not color_frame:
                 raise RuntimeError(
                     "aligned RealSense color/depth frame is unavailable"
                 )
 
-            color_np = np.asanyarray(color_frame.get_data())
-            depth_np = np.asanyarray(depth_frame.get_data())
+            color_np = np.asanyarray(color_frame.get_data()).copy()
+            depth_np = np.asanyarray(depth_frame.get_data()).copy()
             expected_rgb_shape = (self.height, self.width, 3)
             expected_depth_shape = (self.height, self.width)
             if (
@@ -262,7 +322,10 @@ class RealSensePersistentSession:
                 "capture_count": 1,
                 "session_capture_count": self.capture_count,
                 "warmup_frame_count": self.warmup_frame_count,
-                "warmup_scope": "session_start_once",
+                "warmup_scope": ("pipeline_restart" if len(failures) == 3
+                                 else "session_start_once"),
+                "acquisition_failures": failures,
+                "pipeline_restart_count": self.pipeline_restart_count,
                 "stale_frames_drained_after_request": stale_frame_count,
                 "capture_request_monotonic_seconds": request_monotonic,
                 "color_frame_number": int(
@@ -346,7 +409,7 @@ class RealSensePersistentSession:
             print("[CAMERA] persistent RealSense stop")
             pipeline_stop_started = time.perf_counter()
             try:
-                self._pipeline.stop()
+                self._close_pipeline()
             finally:
                 self.pipeline_stop_time_s = (
                     time.perf_counter() - pipeline_stop_started

@@ -5,7 +5,7 @@ robot:
 books:
   # 本の原本（全スクリプト共通・読むだけ）
   # ridai_launch ではフォルダも指定でき、その場合は中の全 *.json をまとめて使う
-  master_file: /home/book/pro_book_SAM3/pro_hand_book_python/master_json/master_20260216.json #master_20260225_tohan.json
+  master_file: /home/book/pro_book_SAM3/pro_hand_book_python/master_json/master_20260216_30.json #master_20260225_tohan.json
 
   # retrieval_ridaisai.launch.py 専用の設定
   # （launch 起動時に master_file から本を選び、selected_file に書き出す。

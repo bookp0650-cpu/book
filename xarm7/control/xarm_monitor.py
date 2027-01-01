@@ -48,6 +48,9 @@ class XArmMonitor:
         self.abnormal = False
 
         self._lock = threading.Lock()
+        self._status_changed = threading.Condition(self._lock)
+        self._sample_started = None
+        self._read_failure = None
 
         self._running = True
 
@@ -66,6 +69,7 @@ class XArmMonitor:
         while self._running:
 
             try:
+                sample_started = time.monotonic()
                 state = self.arm.get_state()
                 err, warn = self.arm.get_err_warn()
 
@@ -73,6 +77,8 @@ class XArmMonitor:
                     self.state = state
                     self.err = err
                     self.warn = warn
+                    self._sample_started = sample_started
+                    self._status_changed.notify_all()
 
                 # ==============================================
                 # 通信成功したら通信例外カウンタリセット
@@ -90,7 +96,7 @@ class XArmMonitor:
                         "[MONITOR] "
                         f"abnormal_count="
                         f"{self.abnormal_count}/"
-                        f"{self.ABNORMAL_THRESHOLD}"
+                        f"{self.ABNORMAL_THRESHOLD} t={time.monotonic():.6f} state={state} err={err} warn={warn}"
                     )
 
                 else:
@@ -110,6 +116,9 @@ class XArmMonitor:
                     )
 
             except Exception as e:
+                with self._status_changed:
+                    self._read_failure = time.monotonic()
+                    self._status_changed.notify_all()
 
                 self.exception_count += 1
 
@@ -150,6 +159,7 @@ class XArmMonitor:
                 return
 
             self.abnormal = True
+            self._status_changed.notify_all()
 
         print("")
         print("========================================")
@@ -257,6 +267,28 @@ class XArmMonitor:
         with self._lock:
             return self.abnormal
 
+    def confirm_retry_idle(self):
+        """退避完了後に読み始めた最初の監視結果を確認。復帰指令は送らない。"""
+        start = time.monotonic()
+        deadline = start + 1.5
+        with self._status_changed:
+            while True:
+                if self.abnormal or not self._running:
+                    raise RuntimeError("Retry blocked: monitor stopped or abnormal")
+                if self._read_failure is not None and self._read_failure >= start:
+                    raise RuntimeError("Retry blocked: monitor read failed")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise RuntimeError("Retry blocked: no fresh monitor sample")
+                if self._sample_started is not None and self._sample_started >= start:
+                    state, err, warn = self.state, self.err, self.warn
+                    if state != 2 or err != 0 or warn != 0:
+                        raise RuntimeError(
+                            f"Retry blocked: state={state} err={err} warn={warn}")
+                    print(f"[RETRY SYNC] idle confirmed after {time.monotonic()-start:.3f}s")
+                    return
+                self._status_changed.wait(remaining)
+
     def get_status(self):
 
         with self._lock:
@@ -351,7 +383,7 @@ def safe_motion(
 
         print(
             "[SAFE_MOTION] "
-            f"Pre-motion abnormal at {where}"
+            f"Pre-motion abnormal at {where} t={time.monotonic():.6f} cached_state={state} err={err} warn={warn}"
         )
 
         monitor._handle_abnormal(

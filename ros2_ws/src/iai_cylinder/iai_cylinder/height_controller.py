@@ -818,6 +818,13 @@ class IaiCylinderNode(Node):
         self.target_callback_group = MutuallyExclusiveCallbackGroup()
         self.estop_callback_group = MutuallyExclusiveCallbackGroup()
 
+        # Only read the encoder; no motion or E-stop reset.
+        from std_srvs.srv import Trigger
+        self.recovery_reader = self.create_service(
+            Trigger, "/storage_recovery_lift_position", self.recovery_position,
+            callback_group=self.target_callback_group,
+        )
+
         self.create_subscription(
             Float32,
             TARGET_TOPIC,
@@ -862,6 +869,24 @@ class IaiCylinderNode(Node):
     # --------------------------------------------------------
     # busy状態取得
     # --------------------------------------------------------
+    def recovery_position(self, request, response):
+        response.success = False
+        try:
+            if self.estop_event.is_set() or self.is_busy():
+                raise RuntimeError("Lift stopped or busy")
+            alarm = read_register_u16(self.inst, REG_ALMC)
+            status = read_register_u16(self.inst, REG_DSS1)
+            if alarm or status & 0x8400 or not (status & 0x1000):
+                raise RuntimeError(f"Lift not ready ALMC={alarm} DSS1={status}")
+            height = float(read_pnow_mm(self.inst))
+            if self.estop_event.is_set() or self.is_busy() or not math.isfinite(height):
+                raise RuntimeError("No valid stationary lift reading")
+            response.message = str(height)
+            response.success = True
+        except Exception as exc:
+            response.message = str(exc)
+        return response
+
     def is_busy(self):
         with self.state_lock:
             return self.busy
